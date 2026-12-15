@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>数字办公室驾驶舱 · AgentOffice Core</title>
+  <link rel="stylesheet" href="/static/tokens.css?v=1.0.0" />
+  <style>
+    html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+    .tv-shell {
+      width: 100%; height: 100%;
+      padding: 14px 20px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .tv-header {
+      height: 42px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .tv-grid {
+      flex: 1; min-height: 0;
+      display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px;
+    }
+    .tv-stage-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 20px;
+      box-shadow: var(--shadow); overflow: hidden; position: relative;
+      display: flex; flex-direction: column;
+    }
+    .tv-side {
+      display: flex; flex-direction: column; gap: 12px; min-height: 0;
+    }
+    .tv-side-card {
+      flex: 1; min-height: 0; background: var(--card); border: 1px solid var(--border);
+      border-radius: 18px; padding: 14px 16px; box-shadow: var(--shadow);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .tv-side-scroll { flex: 1; overflow-y: auto; margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+    @media (max-width: 960px) {
+      .tv-grid { grid-template-columns: 1fr; }
+      html, body { overflow: auto; }
+    }
+  </style>
+</head>
+<body>
+  <div class="tv-shell">
+    <header class="tv-header">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span style="width:28px;height:28px;border-radius:8px;background:var(--text-1);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;">✦</span>
+        <strong id="tvStudioName" style="font-size:16px;">我的数字工作室</strong>
+        <span class="badge-soft badge-green num" id="tvEmpBadge">0 人在岗</span>
+      </div>
+
+      <div class="seg-group" id="tvZoneSeg">
+        <button type="button" class="seg-btn active" data-zone="overview">全景</button>
+        <button type="button" class="seg-btn" data-zone="strategy">策略指挥厅</button>
+        <button type="button" class="seg-btn" data-zone="maker">造物工坊</button>
+        <button type="button" class="seg-btn" data-zone="growth">内容电商</button>
+        <button type="button" class="seg-btn" data-zone="lounge">茶水间</button>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span id="tvClock" class="muted num" style="font-size:13px;">--:--</span>
+        <button type="button" id="tvLoungeBtn" class="btn btn-sm btn-tonal">☕ 开聊</button>
+        <a href="/" class="btn btn-sm btn-primary">← 返回工作台</a>
+      </div>
+    </header>
+
+    <div class="tv-grid">
+      <div class="tv-stage-card">
+        <canvas id="tvCanvas" style="width:100%;height:100%;display:block;flex:1;"></canvas>
+      </div>
+      <div class="tv-side">
+        <div class="tv-side-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:14px;">👥 实时工位状态</strong>
+            <span class="muted num" style="font-size:11.5px;" id="tvMemBadge">0 记忆</span>
+          </div>
+          <div id="tvRosterScroll" class="tv-side-scroll"></div>
+        </div>
+        <div class="tv-side-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:14px;">☕ 茶水间实时对话</strong>
+            <span class="badge-soft">零污染隔离</span>
+          </div>
+          <div id="tvLoungeScroll" class="tv-side-scroll"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="tvModal" class="modal-backdrop hidden" onclick="if(event.target===this)this.classList.add('hidden')">
+    <div id="tvModalBox" class="modal-box" style="max-width:460px;"></div>
+  </div>
+
+  <script src="/static/pixel_office.js?v=1.0.0"></script>
+  <script>
+    (function () {
+      let stage = null;
+      let snap = null;
+      const esc = (s) => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+      function tickClock() {
+        const d = new Date();
+        document.getElementById('tvClock').textContent = d.toTimeString().slice(0, 5);
+      }
+      tickClock();
+      setInterval(tickClock, 10000);
+
+      function showBadge(actor) {
+        const box = document.getElementById('tvModalBox');
+        box.innerHTML = `
+          <div style="display:flex;gap:14px;align-items:flex-start;">
+            <canvas id="empBadgeAvatarCanvas" width="64" height="72" style="width:64px;height:72px;image-rendering:pixelated;background:var(--bg);border-radius:14px;border:1px solid var(--hairline);"></canvas>
+            <div>
+              <span class="badge-soft">${esc(actor.department || '工作室')}</span>
+              <h3 style="margin:4px 0 2px;">${esc(actor.badge_icon || '')} ${esc(actor.alias)}</h3>
+              <div class="muted" style="font-size:12.5px;">${esc(actor.title || actor.role || '')}</div>
+            </div>
+          </div>
+          ${actor.duties ? `<p style="margin:12px 0 0;font-size:13px;color:var(--text-2);">${esc(actor.duties)}</p>` : ''}
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+            <button type="button" class="btn btn-sm btn-tonal" onclick="document.getElementById('tvModal').classList.add('hidden')">关闭</button>
+            <a href="/im" class="btn btn-sm btn-primary">去手机 IM 发消息</a>
+          </div>
+        `;
+        document.getElementById('tvModal').classList.remove('hidden');
+        window.AOC_PIXEL_OFFICE.renderPortrait(document.getElementById('empBadgeAvatarCanvas'), actor.avatar_genes || actor.genes || {});
+      }
+
+      async function loadSnap() {
+        const r = await fetch('/api/office/snapshot', { credentials: 'same-origin' });
+        if (r.status === 401) { location.href = '/'; return; }
+        snap = await r.json();
+        if (!snap || !snap.ok) return;
+        document.getElementById('tvStudioName').textContent = snap.studio_name || '我的数字工作室';
+        document.getElementById('tvEmpBadge').textContent = `${(snap.employees || []).length} 人在岗`;
+        document.getElementById('tvMemBadge').textContent = `${(snap.stats && snap.stats.total_memories) || 0} 条 Gherkin 记忆`;
+
+        if (!stage) {
+          stage = new window.AOC_PIXEL_OFFICE.PixelOfficeStage(document.getElementById('tvCanvas'), { onSelect: showBadge });
+          stage.start();
+        }
+        stage.updateSnapshot(snap);
+
+        document.getElementById('tvRosterScroll').innerHTML = (snap.employees || []).map(e => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 9px;border-radius:10px;background:var(--bg);">
+            <div style="min-width:0;">
+              <div style="font-weight:600;font-size:13px;">${esc(e.badge_icon)} ${esc(e.alias)}</div>
+              <div class="muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(e.title)}</div>
+            </div>
+            <span class="badge-soft ${e.state === 'approval' ? 'badge-amber' : ''}">${esc(e.state_label)}</span>
+          </div>
+        `).join('');
+
+        const dlg = snap.latest_lounge;
+        document.getElementById('tvLoungeScroll').innerHTML = (dlg && dlg.turns && dlg.turns.length)
+          ? `<div style="font-weight:600;font-size:12.5px;">话题：${esc(dlg.topic)}</div>` + dlg.turns.map(t => `<div style="font-size:12.5px;"><strong>${esc(t.alias)}：</strong>${esc(t.text)}</div>`).join('')
+          : '<div class="muted" style="font-size:12.5px;">点击右上「☕ 开聊」触发同事茶水间互动</div>';
+      }
+
+      document.querySelectorAll('#tvZoneSeg .seg-btn').forEach(b => {
+        b.addEventListener('click', () => {
+          document.querySelectorAll('#tvZoneSeg .seg-btn').forEach(x => x.classList.remove('active'));
+          b.classList.add('active');
+          if (stage) stage.setZone(b.dataset.zone);
+        });
+      });
+
+      document.getElementById('tvLoungeBtn').addEventListener('click', async () => {
+        await fetch('/api/office/lounge/trigger', { method: 'POST', credentials: 'same-origin' });
+        loadSnap();
+      });
+
+      loadSnap();
+      setInterval(loadSnap, 6000);
+    })();
+  </script>
+</body>
+</html>

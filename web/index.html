@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentOffice Core · 数字员工协同工作台</title>
+  <link rel="stylesheet" href="/static/tokens.css?v=1.0.0" />
+  <link rel="stylesheet" href="/static/app.css?v=1.0.0" />
+</head>
+<body>
+  <!-- 登录屏 -->
+  <section id="loginView" class="login-screen hidden">
+    <div class="login-card">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
+        <div class="brand-mark">✦</div>
+        <div>
+          <div style="font-size:18px;font-weight:700;" id="loginStudioName">AgentOffice Core</div>
+          <div class="muted" style="font-size:12px;">数字员工协同工作台 · 电脑 / 手机双端互通</div>
+        </div>
+      </div>
+      <form id="loginForm" style="display:flex;flex-direction:column;gap:10px;">
+        <input id="loginUser" class="inp" autocomplete="username" placeholder="账号（默认 admin）" value="admin" required />
+        <input id="loginPwd" class="inp" type="password" autocomplete="current-password" placeholder="密码（首次默认 admin123）" required />
+        <div id="loginErr" class="hidden" style="color:var(--red);font-size:12.5px;"></div>
+        <button id="loginBtn" type="submit" class="btn btn-primary" style="width:100%;height:40px;margin-top:4px;">登录工作台</button>
+      </form>
+      <div class="muted" style="font-size:11.5px;margin-top:12px;text-align:center;">
+        支持无域名公网 IP 直接访问 · 默认记住登录态 30 天
+      </div>
+    </div>
+  </section>
+
+  <!-- 主工作台 -->
+  <div id="appShell" class="shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div>
+        <div class="brand-box">
+          <div class="brand-mark">✦</div>
+          <div style="min-width:0;">
+            <div class="brand-title" id="sideStudioName">我的数字工作室</div>
+            <div class="brand-sub">AgentOffice Core v1.0</div>
+          </div>
+        </div>
+
+        <div class="nav-section-lbl">核心框架</div>
+        <button class="nav-btn active" data-tab="home"><span class="nav-main"><span>✦</span><span class="nav-lbl">首页 · 搜问中枢</span></span></button>
+        <button class="nav-btn" data-tab="chatroom"><span class="nav-main"><span>💬</span><span class="nav-lbl">消息与交接</span></span><span id="navUnreadBadge" class="nav-pill hidden">0</span></button>
+        <button class="nav-btn" data-tab="office"><span class="nav-main"><span>🏢</span><span class="nav-lbl">赛博办公室</span></span><span id="navEmpCntBadge" class="nav-pill num">3</span></button>
+        <button class="nav-btn" data-tab="workforce"><span class="nav-main"><span>👥</span><span class="nav-lbl">团队与人才市场</span></span><span class="nav-pill">11模板</span></button>
+        <button class="nav-btn" data-tab="memory"><span class="nav-main"><span>🧠</span><span class="nav-lbl">Gherkin 记忆与审批</span></span><span id="navApprovalBadge" class="nav-pill hidden">0</span></button>
+
+        <div class="nav-section-lbl">业务扩展模块</div>
+        <div id="pluginNavSlot"></div>
+
+        <div class="nav-section-lbl">系统设置</div>
+        <button class="nav-btn" data-tab="settings"><span class="nav-main"><span>⚙️</span><span class="nav-lbl">模型与系统后台</span></span></button>
+      </div>
+
+      <div style="padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:4px;">
+        <button id="openGuideBtn" type="button" class="nav-btn" onclick="AOC.openOnboardingWizard(1)"><span class="nav-main"><span>🧭</span><span class="nav-lbl">新手使用引导</span></span></button>
+        <a href="/tv" target="_blank" rel="noopener" class="nav-btn" style="text-decoration:none;"><span class="nav-main"><span>📺</span><span class="nav-lbl">大屏驾驶舱 (/tv)</span></span></a>
+        <a href="/im" target="_blank" rel="noopener" class="nav-btn" style="text-decoration:none;"><span class="nav-main"><span>📱</span><span class="nav-lbl">手机端 IM (/im)</span></span></a>
+        <button id="logoutBtn" type="button" class="nav-btn" style="color:var(--red);"><span class="nav-main"><span>↪</span><span class="nav-lbl">退出登录</span></span></button>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobMenuBtn" type="button" class="btn btn-sm btn-tonal mob-only">☰</button>
+          <span id="topTabTitle" class="top-tab-title">✦ 首页 · 搜问中枢</span>
+        </div>
+        <div class="topbar-right">
+          <select id="topPresenceSelect" class="inp" style="height:32px;width:auto;padding:0 10px;font-size:12.5px;" title="切换我的在线状态">
+            <option value="office">🟢 在办公室</option>
+            <option value="remote">🔵 远程连线</option>
+            <option value="web">🟣 手机/网页在线</option>
+            <option value="meeting">🔴 开会沟通中</option>
+            <option value="focus">🟡 深度专注</option>
+            <option value="out">🟠 外出出勤</option>
+            <option value="away">⚪ 休息离线</option>
+          </select>
+          <a href="/tv" target="_blank" rel="noopener" class="btn btn-sm btn-primary mob-hide">📺 驾驶舱 ↗</a>
+          <a href="/im" target="_blank" rel="noopener" class="btn btn-sm btn-tonal mob-hide">📱 手机版 ↗</a>
+        </div>
+      </header>
+
+      <main class="content">
+        <div id="compactWarnBar" class="notice-bar hidden">
+          <span id="compactWarnText">提示：建议完成初始密码修改与国内大模型 API Key 配置。</span>
+          <div style="display:flex;gap:8px;flex-shrink:0;">
+            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openOnboardingWizard(1)">🧭 打开引导</button>
+            <button type="button" class="btn btn-sm btn-primary" onclick="AOC.switchTab('settings')">去配置</button>
+          </div>
+        </div>
+
+        <!-- Tab: Home -->
+        <section id="tab-home" class="tab-pane">
+          <div id="homeOnboardingCard" class="bento-card hidden" style="margin-bottom:16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:15px;">🚀 新手开箱上手进度 <span id="obProgText" class="badge-soft badge-blue num" style="margin-left:6px;">0/4</span></strong>
+                <div class="muted" style="font-size:12.5px;margin-top:2px;">按以下 4 步配好环境，你的数字员工团队就可以正式跑起来了</div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openOnboardingWizard(1)">🧭 打开 4 步向导</button>
+                <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.dismissChecklist()">收起</button>
+              </div>
+            </div>
+            <div class="ob-bar-track"><div id="obBarFill" class="ob-bar-fill" style="width:0%;"></div></div>
+            <div id="obStepPills" class="ob-pills-grid"></div>
+          </div>
+          <div class="hero-card">
+            <h1 class="hero-title">你好，<span id="heroDisplayName">工作室主理人</span></h1>
+            <div class="hero-slogan">Chat is all you need · 对话驱动数字员工、Gherkin 记忆与业务模块</div>
+            <div class="hero-ask-bar">
+              <input id="homeAskInput" placeholder="直接给阿秘派活，或输入任意需求自动路由给对应专职员工..." />
+              <button id="homeRouteBtn" type="button" class="btn btn-tonal btn-sm">智能分诊</button>
+              <button id="homeAskBtn" type="button" class="btn btn-primary btn-sm">发送给阿秘</button>
+            </div>
+            <div class="quick-pills">
+              <button type="button" class="quick-pill" onclick="AOC.quickHomeAsk('帮我梳理今天的工作优先级，并结合待办与灵感板给一句下一步建议')">📋 今日优先级梳理</button>
+              <button type="button" class="quick-pill" onclick="AOC.quickHomeAsk('帮我用阿报的风格整理一份本周工作汇报大纲')">📊 试写国企周报大纲</button>
+              <button type="button" class="quick-pill" onclick="AOC.quickHomeAsk('我想招一位帮我做闲鱼客服与小红书内容的新同事，怎么配置最合理？')">🧭 找阿招规划用人</button>
+            </div>
+            <div id="homeReplyBox" class="hidden" style="margin-top:16px;padding:14px 16px;border-radius:14px;background:#FAFAFC;border:1px solid var(--hairline);white-space:pre-wrap;font-size:13.5px;line-height:1.6;"></div>
+          </div>
+
+          <div class="bento-grid-4">
+            <div class="bento-card" style="cursor:pointer;" onclick="AOC.switchTab('workforce')">
+              <div class="muted" style="font-size:12px;">在岗数字员工</div>
+              <div class="kpi-val num" id="kpiEmpCount">3</div>
+              <div class="muted" style="font-size:12px;margin-top:4px;">人才市场可一键扩编</div>
+            </div>
+            <div class="bento-card" style="cursor:pointer;" onclick="AOC.switchTab('chatroom')">
+              <div class="muted" style="font-size:12px;">待拍板交接工单</div>
+              <div class="kpi-val num" id="kpiTicketCount">0</div>
+              <div class="muted" style="font-size:12px;margin-top:4px;">跨岗交付与返工沉淀</div>
+            </div>
+            <div class="bento-card" style="cursor:pointer;" onclick="AOC.switchTab('memory')">
+              <div class="muted" style="font-size:12px;">Gherkin 认知记忆</div>
+              <div class="kpi-val num" id="kpiMemoryCount">0</div>
+              <div class="muted" style="font-size:12px;margin-top:4px;">FTS5 + 概念网扩散激活</div>
+            </div>
+            <div class="bento-card" style="cursor:pointer;" onclick="AOC.switchTab('settings')">
+              <div class="muted" style="font-size:12px;">大模型网关</div>
+              <div class="kpi-val" style="font-size:18px;margin-top:10px;" id="kpiLlmStatus">待配置 Key</div>
+              <div class="muted" style="font-size:12px;margin-top:6px;" id="kpiLlmModel">DeepSeek / 豆包等</div>
+            </div>
+          </div>
+
+          <div class="cards-grid-2">
+            <div class="bento-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                <strong style="font-size:15px;">🧩 已挂载业务扩展模块</strong>
+                <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.switchTab('plugin', 'quick_notes')">打开模块 →</button>
+              </div>
+              <div id="homePluginsList" class="muted" style="font-size:13px;"></div>
+            </div>
+            <div class="bento-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                <strong style="font-size:15px;">☕ 赛博办公室动态</strong>
+                <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.switchTab('office')">进入办公室 →</button>
+              </div>
+              <div id="homeLoungePreview" class="muted" style="font-size:13px;"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab: Chatroom & Handoff -->
+        <section id="tab-chatroom" class="tab-pane hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px;">
+            <div class="seg-group" id="chatSubSeg">
+              <button type="button" class="seg-btn active" data-sub="im">💬 消息会话（1v1隔离 + 群聊@接力）</button>
+              <button type="button" class="seg-btn" data-sub="tickets">📋 跨岗交接工单</button>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openNewGroupModal()">+ 新建协作群</button>
+              <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openNewTicketModal()">+ 发起交接工单</button>
+            </div>
+          </div>
+
+          <div id="chatSubIm" class="im-desk-shell">
+            <div class="im-desk-list">
+              <div style="padding:12px 14px;border-bottom:1px solid var(--border);font-weight:700;font-size:13.5px;">会话列表</div>
+              <div id="deskRoomList" style="overflow-y:auto;flex:1;"></div>
+            </div>
+            <div class="im-desk-chat">
+              <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+                <div>
+                  <div id="deskRoomTitle" style="font-weight:700;font-size:14.5px;">请选择会话</div>
+                  <div id="deskRoomSub" class="muted" style="font-size:12px;">支持 @花名 按顺序多员工接力</div>
+                </div>
+                <div id="deskRoomActions"></div>
+              </div>
+              <div id="deskMsgsScroll" class="im-msgs-scroll"></div>
+              <div class="msg-composer">
+                <div id="deskMentionBar" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+                <div style="display:flex;gap:8px;align-items:flex-end;">
+                  <textarea id="deskMsgInput" class="textarea" rows="2" placeholder="输入消息...（提示：含“记住 / 下次注意”会自动写入该员工 Gherkin 经历）" style="resize:none;"></textarea>
+                  <button id="deskSendBtn" type="button" class="btn btn-primary" style="height:56px;padding:0 18px;">发送</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="chatSubTickets" class="hidden">
+            <div id="deskTicketsList" class="cards-grid-2"></div>
+          </div>
+        </section>
+
+        <!-- Tab: Cyber Office -->
+        <section id="tab-office" class="tab-pane hidden">
+          <div class="bento-card" style="margin-bottom:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <strong style="font-size:16px;">🏢 2.5D 像素赛博办公室</strong>
+                <div class="seg-group" id="officeZoneSeg">
+                  <button type="button" class="seg-btn active" data-zone="overview">全景</button>
+                  <button type="button" class="seg-btn" data-zone="strategy">策略指挥厅</button>
+                  <button type="button" class="seg-btn" data-zone="maker">造物工坊</button>
+                  <button type="button" class="seg-btn" data-zone="growth">内容电商</button>
+                  <button type="button" class="seg-btn" data-zone="lounge">茶水间</button>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button id="triggerLoungeBtn" type="button" class="btn btn-sm btn-tonal">☕ 茶水间开聊一次</button>
+                <a href="/tv" target="_blank" rel="noopener" class="btn btn-sm btn-primary">📺 全屏驾驶舱 ↗</a>
+              </div>
+            </div>
+            <div style="width:100%;height:420px;border-radius:14px;overflow:hidden;border:1px solid var(--hairline);background:#E8E6DF;">
+              <canvas id="officeMainCanvas" style="width:100%;height:100%;display:block;"></canvas>
+            </div>
+            <div class="muted" style="font-size:12px;margin-top:8px;">点击画布内任意角色可弹出 3x 像素数字工牌、查看职责并直接发起对话。</div>
+          </div>
+
+          <div class="cards-grid-2">
+            <div class="bento-card">
+              <strong style="font-size:14.5px;">👥 在岗实时状态</strong>
+              <div id="officeRosterList" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+            <div class="bento-card">
+              <strong style="font-size:14.5px;">☕ 茶水间零污染闲聊流</strong>
+              <div id="officeLoungeFeed" style="margin-top:10px;display:flex;flex-direction:column;gap:10px;"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab: Workforce & Digital Talent Market -->
+        <section id="tab-workforce" class="tab-pane hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+            <div class="seg-group" id="wfSubSeg">
+              <button type="button" class="seg-btn active" data-sub="market">🏪 数字人才市场（一键上岗）</button>
+              <button type="button" class="seg-btn" data-sub="roster">👥 在岗花名册与组织</button>
+              <button type="button" class="seg-btn" data-sub="recruit">🧭 找阿招定制新员工</button>
+            </div>
+            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openImportTemplateModal()">📥 导入 .json 岗位模板</button>
+          </div>
+
+          <div id="wfMarketPane">
+            <div id="marketCatPills" class="quick-pills" style="margin-top:0;margin-bottom:14px;"></div>
+            <div id="marketGrid" class="cards-grid-3"></div>
+          </div>
+
+          <div id="wfRosterPane" class="hidden">
+            <div id="rosterGrid" class="cards-grid-3"></div>
+          </div>
+
+          <div id="wfRecruitPane" class="hidden">
+            <div class="bento-card" style="max-width:740px;">
+              <h2 style="margin:0 0 6px;font-size:17px;">🧭 阿招定制建岗向导</h2>
+              <p class="muted" style="margin:0 0 16px;font-size:13px;">说清目标、交付物和人工拍板红线，即可一键落座赛博办公室并生成初始 Gherkin 记忆。</p>
+              <form id="recruitForm" style="display:flex;flex-direction:column;gap:12px;">
+                <div class="cards-grid-2">
+                  <div>
+                    <label class="muted" style="font-size:12px;">员工花名（必填，如：阿法）</label>
+                    <input id="recAlias" class="inp" placeholder="阿X" required />
+                  </div>
+                  <div>
+                    <label class="muted" style="font-size:12px;">真实姓名（选填）</label>
+                    <input id="recRealName" class="inp" placeholder="例如：周法" />
+                  </div>
+                </div>
+                <div class="cards-grid-2">
+                  <div>
+                    <label class="muted" style="font-size:12px;">岗位名称（必填）</label>
+                    <input id="recTitle" class="inp" placeholder="例如：合同与法务审核顾问" required />
+                  </div>
+                  <div>
+                    <label class="muted" style="font-size:12px;">所属部门与办公室分区</label>
+                    <div style="display:flex;gap:8px;">
+                      <input id="recDept" class="inp" value="业务扩展部" />
+                      <select id="recZone" class="inp" style="width:140px;">
+                        <option value="strategy">策略指挥厅</option>
+                        <option value="maker">造物工坊</option>
+                        <option value="growth">内容电商</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  <label class="muted" style="font-size:12px;">核心工作目标与职责</label>
+                  <textarea id="recGoal" class="textarea" rows="3" placeholder="说明这位员工日常主要帮你干什么、什么场景下触发他..." required></textarea>
+                </div>
+                <div>
+                  <label class="muted" style="font-size:12px;">标准交付物 &amp; 路由关键词（逗号分隔）</label>
+                  <input id="recDeliverables" class="inp" placeholder="交付物：例如《合作条款风险清单》" style="margin-bottom:8px;" />
+                  <input id="recKeywords" class="inp" placeholder="自动路由关键词：例如 合同,法务,条款,协议" />
+                </div>
+                <div>
+                  <label class="muted" style="font-size:12px;">必须由你亲自拍板的红线</label>
+                  <input id="recRedLines" class="inp" value="涉及对外法律承诺、盖章及付款条款必须由主理人终审确认" />
+                </div>
+                <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+                  <input id="recUseLlm" type="checkbox" checked />
+                  <span>若已配置大模型 Key，自动由阿招润色职业灵魂锚点并生成初始 Gherkin 记忆</span>
+                </label>
+                <div>
+                  <button type="submit" class="btn btn-primary">✨ 确认建岗并立即上岗</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab: Gherkin Memory & Approvals -->
+        <section id="tab-memory" class="tab-pane hidden">
+          <div class="cards-grid-2" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);">
+            <div class="bento-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <strong style="font-size:15px;">🧠 员工 Gherkin 记忆本</strong>
+                  <select id="memAgentSelect" class="inp" style="height:32px;width:auto;"></select>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button id="memDistillBtn" type="button" class="btn btn-sm btn-tonal">✨ 蒸馏未整理经历</button>
+                  <button id="memAddBtn" type="button" class="btn btn-sm btn-primary">+ 新增 Gherkin 记忆</button>
+                </div>
+              </div>
+              <div id="memEdgesBox" style="margin-bottom:12px;display:flex;gap:6px;flex-wrap:wrap;"></div>
+              <div id="memListContainer" style="display:flex;flex-direction:column;gap:10px;"></div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <div class="bento-card">
+                <strong style="font-size:15px;">🛡️ 高危记忆变更审批台</strong>
+                <p class="muted" style="font-size:12px;margin:4px 0 10px;">涉及岗位原型覆盖或敏感边界修改时自动拦截，等待主理人确认。</p>
+                <div id="approvalListContainer" style="display:flex;flex-direction:column;gap:8px;"></div>
+              </div>
+              <div class="bento-card">
+                <strong style="font-size:15px;">📝 原始经历流水 (Encounter)</strong>
+                <div id="encounterListContainer" style="margin-top:8px;display:flex;flex-direction:column;gap:8px;"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab: Dynamic Plugin Mount -->
+        <section id="tab-plugin" class="tab-pane hidden">
+          <div id="pluginMountRoot"></div>
+        </section>
+
+        <!-- Tab: Settings & Domestic LLM Keys -->
+        <section id="tab-settings" class="tab-pane hidden">
+          <div class="bento-card" style="margin-bottom:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer;" onclick="AOC.toggleKeyDrawer()">
+              <div>
+                <strong style="font-size:16px;">🔑 国内大模型与 API Key 配置中心</strong>
+                <div class="muted" style="font-size:12.5px;margin-top:2px;">支持 DeepSeek、火山方舟豆包、通义千问、Kimi、智谱 GLM、硅基流动及 Mac 本地 Ollama（仅填自己的 Key，不经过第三方转发）</div>
+              </div>
+              <button type="button" id="keyDrawerToggleBtn" class="btn btn-sm btn-tonal">收起 / 展开</button>
+            </div>
+            <div id="llmKeyDrawer" style="margin-top:16px;">
+              <div class="cards-grid-2" style="margin-bottom:14px;padding:12px;border-radius:12px;background:var(--bg);">
+                <div>
+                  <label class="muted" style="font-size:12px;">主力对话槽位（深度推理 / 汇报 / 课程 / 论文）</label>
+                  <div style="display:flex;gap:8px;margin-top:4px;">
+                    <select id="slotPrimaryProvider" class="inp"></select>
+                    <input id="slotPrimaryModel" class="inp" placeholder="模型名" />
+                  </div>
+                </div>
+                <div>
+                  <label class="muted" style="font-size:12px;">轻量后台槽位（茶水间闲聊 / 记忆蒸馏省 Token）</label>
+                  <div style="display:flex;gap:8px;margin-top:4px;">
+                    <select id="slotFastProvider" class="inp"></select>
+                    <input id="slotFastModel" class="inp" placeholder="轻量模型名" />
+                  </div>
+                </div>
+              </div>
+              <div id="llmProvidersGrid" class="cards-grid-2"></div>
+              <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:10px;">
+                <button id="saveLlmCfgBtn" type="button" class="btn btn-primary">💾 保存模型与密钥配置</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cards-grid-2">
+            <div class="bento-card">
+              <strong style="font-size:15px;">🏠 工作室基础设置与茶水间省流开关</strong>
+              <form id="sysSettingsForm" style="display:flex;flex-direction:column;gap:10px;margin-top:12px;">
+                <div>
+                  <label class="muted" style="font-size:12px;">工作室名称</label>
+                  <input id="setStudioName" class="inp" />
+                </div>
+                <div>
+                  <label class="muted" style="font-size:12px;">我的主理人称呼</label>
+                  <input id="setDisplayName" class="inp" />
+                </div>
+                <div>
+                  <label class="muted" style="font-size:12px;">AI 茶水间闲聊省流模式</label>
+                  <select id="setLoungeMode" class="inp">
+                    <option value="manual">仅手动点击触发（默认 · 0后台Token消耗）</option>
+                    <option value="low_freq">低频自动活跃（有空时聊）</option>
+                    <option value="off">完全关闭茶水间闲聊</option>
+                  </select>
+                </div>
+                <div>
+                  <button type="submit" class="btn btn-primary btn-sm">保存基础设置</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="bento-card">
+              <strong style="font-size:15px;">🔒 修改登录密码 &amp; MCP 接入</strong>
+              <form id="changePwdForm" style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
+                <input id="pwdOld" type="password" class="inp" placeholder="当前密码（首次为 admin123）" required />
+                <input id="pwdNew" type="password" class="inp" placeholder="新密码（至少6位）" required />
+                <button type="submit" class="btn btn-tonal btn-sm" style="align-self:flex-start;">更新密码</button>
+              </form>
+              <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);font-size:12.5px;">
+                <div style="font-weight:600;margin-bottom:4px;">标准 MCP Server 地址（JSON-RPC 2.0）</div>
+                <code id="mcpEndpointText" style="display:block;padding:8px;border-radius:8px;background:var(--bg);word-break:break-all;">POST /mcp</code>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 通用弹窗 -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" onclick="if(event.target===this)AOC.closeModal()">
+    <div id="modalBox" class="modal-box"></div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/pixel_office.js?v=1.0.0"></script>
+  <script src="/static/app.js?v=1.0.0"></script>
+</body>
+</html>

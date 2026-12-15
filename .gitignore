@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# Runtime data & secrets (never commit local DB or API keys)
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+llm_config.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

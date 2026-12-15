@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>数字团队 IM · AgentOffice Core</title>
+  <link rel="stylesheet" href="/static/tokens.css?v=1.0.0" />
+  <link rel="stylesheet" href="/static/im.css?v=1.0.0" />
+</head>
+<body>
+  <div class="im-shell">
+    <!-- 登录屏 -->
+    <section id="imLoginView" class="im-login hidden">
+      <div class="bento-card" style="width:100%;max-width:360px;padding:24px;">
+        <div style="font-size:20px;font-weight:700;margin-bottom:4px;">📱 数字团队消息</div>
+        <div class="muted" style="font-size:12.5px;margin-bottom:16px;">与电脑工作台实时互通 · 30 天免密保持</div>
+        <form id="imLoginForm" style="display:flex;flex-direction:column;gap:10px;">
+          <input id="imUser" class="inp" value="admin" placeholder="账号" required />
+          <input id="imPwd" class="inp" type="password" placeholder="密码（默认 admin123）" required />
+          <div id="imLoginErr" class="hidden" style="color:var(--red);font-size:12px;"></div>
+          <button type="submit" class="btn btn-primary" style="width:100%;height:40px;">登录</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 主容器 -->
+    <div id="imMainView" class="im-main hidden">
+      <header class="im-topbar">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span id="imTopTitle" style="font-size:16px;font-weight:700;">消息</span>
+          <span id="imStudioBadge" class="badge-soft">工作室</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <select id="imPresenceSel" class="inp" style="height:28px;width:auto;padding:0 8px;font-size:11.5px;">
+            <option value="web">🟣 手机在线</option>
+            <option value="office">🟢 在办公室</option>
+            <option value="remote">🔵 远程</option>
+            <option value="out">🟠 外出</option>
+            <option value="meeting">🔴 开会</option>
+            <option value="focus">🟡 专注</option>
+          </select>
+          <a href="/" class="btn btn-sm btn-tonal" style="height:28px;padding:0 9px;font-size:11.5px;">电脑版</a>
+        </div>
+      </header>
+
+      <main class="im-scroll">
+        <!-- Tab 1: 消息 -->
+        <section id="paneMessages" class="im-pane">
+          <div id="imRoomsList"></div>
+        </section>
+
+        <!-- Tab 2: 通讯录 & 一键招新 -->
+        <section id="paneContacts" class="im-pane hidden">
+          <div style="padding:12px 14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <strong style="font-size:14px;">在岗数字员工</strong>
+              <button type="button" class="btn btn-sm btn-primary" onclick="IM_APP.openMobileMarket()">🏪 人才市场一键招新</button>
+            </div>
+            <div id="imContactsList" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
+        </section>
+
+        <!-- Tab 3: 交接工单 -->
+        <section id="paneTickets" class="im-pane hidden">
+          <div style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;" id="imTicketsList"></div>
+        </section>
+
+        <!-- Tab 4: 办公室 -->
+        <section id="paneOffice" class="im-pane hidden">
+          <div style="padding:12px 14px;display:flex;flex-direction:column;gap:12px;">
+            <div class="bento-card" style="padding:14px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                <strong>🏢 赛博办公室实况</strong>
+                <a href="/office" class="btn btn-sm btn-primary">打开全屏口袋办公室 →</a>
+              </div>
+              <div style="width:100%;height:200px;border-radius:12px;overflow:hidden;background:#E8E6DF;border:1px solid var(--hairline);">
+                <canvas id="imOfficeMiniCanvas" style="width:100%;height:100%;display:block;"></canvas>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:10px;">
+                <button type="button" class="btn btn-sm btn-tonal" style="flex:1;" onclick="IM_APP.triggerLounge()">☕ 茶水间开聊一次</button>
+                <a href="/tv" target="_blank" class="btn btn-sm btn-tonal">📺 驾驶舱</a>
+              </div>
+            </div>
+            <div class="bento-card" style="padding:14px;">
+              <strong>☕ 最近茶水间对话</strong>
+              <div id="imLoungeBox" style="margin-top:8px;font-size:13px;"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <nav class="im-tabbar">
+        <button type="button" class="im-tab is-active" data-tab="messages">
+          <span class="im-tab-ico">💬<span id="imNavUnread" class="im-badge hidden">0</span></span>
+          <span>消息</span>
+        </button>
+        <button type="button" class="im-tab" data-tab="contacts">
+          <span class="im-tab-ico">👥</span>
+          <span>通讯录</span>
+        </button>
+        <button type="button" class="im-tab" data-tab="tickets">
+          <span class="im-tab-ico">📋<span id="imNavTktBadge" class="im-badge hidden">0</span></span>
+          <span>工单</span>
+        </button>
+        <button type="button" class="im-tab" data-tab="office">
+          <span class="im-tab-ico">🏢</span>
+          <span>办公室</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- 全屏聊天室 -->
+    <section id="imChatOverlay" class="im-chat-overlay hidden">
+      <header class="im-topbar">
+        <button type="button" class="btn btn-sm btn-ghost" onclick="IM_APP.closeRoom()">‹ 返回</button>
+        <div style="font-weight:700;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:65%;" id="imChatTitle">对话</div>
+        <span style="width:44px;"></span>
+      </header>
+      <div id="imMsgsScroll" class="im-msgs-scroll" style="flex:1;"></div>
+      <div class="im-composer">
+        <div id="imMentionPills" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;"></div>
+        <div style="display:flex;gap:8px;align-items:flex-end;">
+          <textarea id="imChatInp" class="textarea" rows="1" placeholder="发消息..." style="resize:none;min-height:38px;max-height:110px;"></textarea>
+          <button id="imChatSend" type="button" class="btn btn-primary" style="height:38px;padding:0 14px;">发送</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 底部弹窗 -->
+    <div id="imModalBackdrop" class="modal-backdrop hidden" onclick="if(event.target===this)IM_APP.closeSheet()">
+      <div id="imModalBox" class="modal-box" style="max-width:480px;"></div>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/pixel_office.js?v=1.0.0"></script>
+  <script src="/static/im.js?v=1.0.0"></script>
+</body>
+</html>

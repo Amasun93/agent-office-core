@@ -1,0 +1,620 @@
+"""HR Workforce, Digital Talent Market (One-Click Onboarding), Custom Recruiting & Task Routing."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import sqlite3
+from typing import Any
+
+from core.db import BASE_DIR, now_str
+from core import cogmem_gherkin, llm_gateway
+
+PRESETS_PATH = os.path.join(BASE_DIR, "presets", "talent_market.json")
+
+# Seat capacities per zone on the 48x22 pixel office grid (Lively, zero overlap)
+ZONE_SEAT_CAPACITIES = {
+    "maker": 8,
+    "growth": 8,
+    "strategy": 8,  # Row 1: 4 AI seats + Row 2: Owner + 3 AI seats (total 8 AI seats beside Owner)
+}
+
+EXTRA_AVATAR_GENES = [
+    {"hairStyle": "side_part_neat", "hair": "#1E293B", "outfit": "blazer_open", "shirt": "#2563EB", "accent": "#F8FAFC", "accessory": "rect_glasses", "prop": "clip"},
+    {"hairStyle": "low_bun", "hair": "#263238", "outfit": "cardigan", "shirt": "#059669", "accent": "#ECFDF5", "accessory": "wire_glasses", "prop": "board"},
+    {"hairStyle": "ponytail_side", "hair": "#3B2820", "outfit": "artist_scarf", "shirt": "#DB2777", "accent": "#FDE68A", "accessory": "hair_pin", "prop": "pen"},
+    {"hairStyle": "messy_dev", "hair": "#1D1D1F", "outfit": "polo", "shirt": "#D97706", "accent": "#FFFFFF", "accessory": "earpiece", "prop": "chip"},
+    {"hairStyle": "spiky_tuft", "hair": "#1F2937", "outfit": "hoodie", "shirt": "#7C3AED", "accent": "#EDE9FE", "accessory": "round_glasses", "prop": "chart"},
+    {"hairStyle": "art_wave", "hair": "#2C2C2E", "outfit": "tech_vest", "shirt": "#0891B2", "accent": "#F1F5F9", "accessory": "half_glasses", "prop": "box"},
+]
+
+
+def init_hr_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS org_departments (
+            id TEXT PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL,
+            zone_code TEXT NOT NULL DEFAULT 'strategy',
+            sort_order INTEGER NOT NULL DEFAULT 10,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS digital_employees (
+            id TEXT PRIMARY KEY,
+            alias TEXT UNIQUE NOT NULL,
+            real_name TEXT NOT NULL,
+            title TEXT NOT NULL,
+            department_id TEXT NOT NULL,
+            reports_to TEXT NOT NULL DEFAULT 'admin',
+            badge_icon TEXT NOT NULL DEFAULT '🤖',
+            tagline TEXT NOT NULL DEFAULT '',
+            soul_anchor TEXT NOT NULL,
+            duties TEXT NOT NULL,
+            red_lines TEXT NOT NULL,
+            route_keywords_json TEXT NOT NULL DEFAULT '[]',
+            avatar_genes_json TEXT NOT NULL DEFAULT '{}',
+            seat_zone TEXT NOT NULL DEFAULT 'maker',
+            seat_slot_index INTEGER NOT NULL DEFAULT -1,
+            template_key TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_emp_status ON digital_employees(status, seat_zone, seat_slot_index);
+        """
+    )
+    conn.commit()
+
+
+def load_market_catalog() -> list[dict[str, Any]]:
+    if not os.path.isfile(PRESETS_PATH):
+        return []
+    with open(PRESETS_PATH, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data if isinstance(data, list) else (data.get("templates") or [])
+
+
+def _ensure_department(conn: sqlite3.Connection, dept_name: str, zone_code: str = "strategy") -> str:
+    name = str(dept_name or "综合运营部").strip()[:40]
+    row = conn.execute("SELECT id FROM org_departments WHERE name = ?", (name,)).fetchone()
+    if row:
+        return str(row["id"])
+    did = "dept_" + secrets.token_hex(4)
+    conn.execute(
+        "INSERT INTO org_departments(id, name, zone_code, sort_order, created_at) VALUES (?, ?, ?, 20, ?)",
+        (did, name, zone_code if zone_code in ZONE_SEAT_CAPACITIES else "strategy", now_str()),
+    )
+    return did
+
+
+def allocate_seat_slot(conn: sqlite3.Connection, preferred_zone: str) -> tuple[str, int]:
+    """Allocate a non-overlapping seat slot inside preferred zone, or spill to another open zone."""
+    zones_order = [preferred_zone] + [z for z in ("strategy", "maker", "growth") if z != preferred_zone]
+    for z in zones_order:
+        if z not in ZONE_SEAT_CAPACITIES:
+            continue
+        cap = ZONE_SEAT_CAPACITIES[z]
+        used_rows = conn.execute(
+            "SELECT seat_slot_index FROM digital_employees WHERE status = 'active' AND seat_zone = ? AND seat_slot_index >= 0",
+            (z,),
+        ).fetchall()
+        used = {int(r["seat_slot_index"]) for r in used_rows}
+        for idx in range(cap):
+            if idx not in used:
+                return z, idx
+    return preferred_zone if preferred_zone in ZONE_SEAT_CAPACITIES else "strategy", 0
+
+
+def bootstrap_core_employees(conn: sqlite3.Connection) -> None:
+    """Seed the factory 3 core roles (阿秘, 阿招, 阿台) if workforce is empty."""
+    init_hr_schema(conn)
+    cogmem_gherkin.init_cogmem_schema(conn)
+    cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM digital_employees").fetchone()
+    if cnt_row and int(cnt_row["cnt"]) > 0:
+        return
+    catalog = load_market_catalog()
+    for tpl in catalog:
+        if tpl.get("boot_core"):
+            _install_employee_from_template(conn, tpl, post_welcome=False)
+    conn.commit()
+
+
+def _install_employee_from_template(
+    conn: sqlite3.Connection,
+    tpl: dict[str, Any],
+    *,
+    post_welcome: bool = True,
+    actor_username: str = "admin",
+) -> dict[str, Any]:
+    alias = str(tpl.get("alias") or "").strip()
+    if not alias:
+        return {"ok": False, "error": "模板缺少花名 alias"}
+    existing = conn.execute("SELECT * FROM digital_employees WHERE alias = ?", (alias,)).fetchone()
+    if existing:
+        if str(existing["status"]) == "active":
+            return {"ok": False, "error": f"「{alias}」已在岗，无需重复入职", "employee": _emp_public(conn, existing)}
+        # Reactivate archived employee
+        zone = str(tpl.get("seat_zone") or existing["seat_zone"] or "strategy")
+        alloc_zone, alloc_idx = allocate_seat_slot(conn, zone)
+        conn.execute(
+            "UPDATE digital_employees SET status = 'active', seat_zone = ?, seat_slot_index = ?, updated_at = ? WHERE id = ?",
+            (alloc_zone, alloc_idx, now_str(), existing["id"]),
+        )
+        conn.commit()
+        emp = _emp_public(conn, conn.execute("SELECT * FROM digital_employees WHERE id = ?", (existing["id"],)).fetchone())
+        if post_welcome:
+            _emit_onboarding_welcome(conn, emp, actor_username=actor_username)
+        return {"ok": True, "reactivated": True, "employee": emp}
+
+    dept_name = str(tpl.get("department") or "综合运营部").strip()
+    pref_zone = str(tpl.get("seat_zone") or "strategy").strip()
+    if pref_zone not in ZONE_SEAT_CAPACITIES:
+        pref_zone = "strategy"
+    dept_id = _ensure_department(conn, dept_name, zone_code=pref_zone)
+    alloc_zone, alloc_idx = allocate_seat_slot(conn, pref_zone)
+
+    aid = "emp_" + secrets.token_hex(5)
+    ts = now_str()
+    genes = tpl.get("avatar_genes") if isinstance(tpl.get("avatar_genes"), dict) else {}
+    if not genes:
+        cnt = int(conn.execute("SELECT COUNT(*) FROM digital_employees").fetchone()[0])
+        genes = dict(EXTRA_AVATAR_GENES[cnt % len(EXTRA_AVATAR_GENES)])
+        genes.setdefault("skin", "#FCE0C8")
+
+    conn.execute(
+        """
+        INSERT INTO digital_employees
+            (id, alias, real_name, title, department_id, reports_to, badge_icon, tagline, soul_anchor,
+             duties, red_lines, route_keywords_json, avatar_genes_json, seat_zone, seat_slot_index,
+             template_key, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+        """,
+        (
+            aid,
+            alias,
+            str(tpl.get("real_name") or alias),
+            str(tpl.get("title") or "专职数字员工"),
+            dept_id,
+            str(tpl.get("reports_to") or "admin"),
+            str(tpl.get("badge_icon") or "🤖"),
+            str(tpl.get("tagline") or ""),
+            str(tpl.get("soul_anchor") or ""),
+            str(tpl.get("duties") or ""),
+            str(tpl.get("red_lines") or "重大对外发布与资金审批需经主理人拍板确认"),
+            json.dumps(tpl.get("route_keywords") or [], ensure_ascii=False),
+            json.dumps(genes, ensure_ascii=False),
+            alloc_zone,
+            alloc_idx,
+            str(tpl.get("template_key") or ""),
+            ts,
+            ts,
+        ),
+    )
+
+    for mem in (tpl.get("memories") or []):
+        if not isinstance(mem, dict):
+            continue
+        cogmem_gherkin.upsert_memory(
+            conn,
+            agent_id=aid,
+            title=str(mem.get("title") or "岗位核心准则"),
+            content=str(mem.get("gherkin") or mem.get("content") or ""),
+            tier=str(mem.get("tier") or "principle"),
+            origin="prototype_seed",
+            concepts=mem.get("concepts") or [],
+            force_direct=True,
+        )
+    conn.commit()
+
+    row = conn.execute("SELECT * FROM digital_employees WHERE id = ?", (aid,)).fetchone()
+    emp = _emp_public(conn, row)
+    if post_welcome:
+        _emit_onboarding_welcome(conn, emp, actor_username=actor_username)
+    return {"ok": True, "employee": emp}
+
+
+def _emit_onboarding_welcome(conn: sqlite3.Connection, emp: dict[str, Any], actor_username: str = "admin") -> None:
+    """Write an onboarding arrival greeting into DM & all-team room with mandatory badge header."""
+    # Ensure im tables exist without circular import
+    from core import im_collab
+
+    im_collab.init_im_schema(conn)
+    badge_line = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {emp['memory_count']} 条记忆]"
+    text = (
+        f"{badge_line}\n"
+        f"主理人好！我是{emp['alias']}（{emp['real_name']}），担任「{emp['title']}」，"
+        f"已入驻「{emp['department_name']}」工位就绪。\n"
+        f"核心职责：{emp['duties'][:140]}{'...' if len(emp['duties']) > 140 else ''}\n"
+        f"安全红线：{emp['red_lines']}"
+    )
+    dm_id = im_collab.ensure_dm_room(conn, actor_username, emp["id"], f"{emp['alias']} · {emp['title']}")
+    im_collab.append_message(
+        conn,
+        room_id=dm_id,
+        sender_type="agent",
+        sender_id=emp["id"],
+        sender_name=f"{emp['alias']} · {emp['title']}",
+        sender_badge=emp["badge_icon"],
+        content=text,
+        created_by=actor_username,
+    )
+    im_collab.append_message(
+        conn,
+        room_id="grp:all-team",
+        sender_type="agent",
+        sender_id=emp["id"],
+        sender_name=f"{emp['alias']} · {emp['title']}",
+        sender_badge=emp["badge_icon"],
+        content=f"{badge_line}\n大家好，我是新入职的{emp['alias']}，负责{emp['title']}，随时可以在群里 @{emp['alias']} 协同。",
+        created_by="system",
+    )
+
+
+def list_departments(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    init_hr_schema(conn)
+    rows = conn.execute("SELECT * FROM org_departments ORDER BY sort_order ASC, created_at ASC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_employees(conn: sqlite3.Connection, include_archived: bool = False) -> list[dict[str, Any]]:
+    init_hr_schema(conn)
+    sql = "SELECT * FROM digital_employees"
+    if not include_archived:
+        sql += " WHERE status = 'active'"
+    sql += " ORDER BY created_at ASC"
+    rows = conn.execute(sql).fetchall()
+    return [_emp_public(conn, r) for r in rows]
+
+
+def get_employee(conn: sqlite3.Connection, identifier: str) -> dict[str, Any] | None:
+    init_hr_schema(conn)
+    q = str(identifier or "").strip()
+    if not q:
+        return None
+    row = conn.execute(
+        "SELECT * FROM digital_employees WHERE id = ? OR alias = ? OR template_key = ?",
+        (q, q, q),
+    ).fetchone()
+    if not row:
+        row = conn.execute(
+            "SELECT * FROM digital_employees WHERE status = 'active' AND (alias LIKE ? OR title LIKE ? OR real_name LIKE ?) LIMIT 1",
+            (f"%{q}%", f"%{q}%", f"%{q}%"),
+        ).fetchone()
+    return _emp_public(conn, row) if row else None
+
+
+def list_market_templates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    init_hr_schema(conn)
+    catalog = load_market_catalog()
+    active_rows = conn.execute(
+        "SELECT alias, template_key FROM digital_employees WHERE status = 'active'"
+    ).fetchall()
+    active_aliases = {str(r["alias"]) for r in active_rows}
+    active_keys = {str(r["template_key"]) for r in active_rows if r["template_key"]}
+
+    out: list[dict[str, Any]] = []
+    for tpl in catalog:
+        tkey = str(tpl.get("template_key") or "")
+        alias = str(tpl.get("alias") or "")
+        item = dict(tpl)
+        item["onboarded"] = (tkey in active_keys) or (alias in active_aliases)
+        item["memory_seed_count"] = len(tpl.get("memories") or [])
+        out.append(item)
+    return out
+
+
+def onboard_from_market(conn: sqlite3.Connection, template_key: str, actor_username: str = "admin") -> dict[str, Any]:
+    init_hr_schema(conn)
+    catalog = load_market_catalog()
+    tpl = next((x for x in catalog if str(x.get("template_key") or "") == template_key or str(x.get("alias") or "") == template_key), None)
+    if not tpl:
+        return {"ok": False, "error": f"人才市场中未找到模板: {template_key}"}
+    return _install_employee_from_template(conn, tpl, post_welcome=True, actor_username=actor_username)
+
+
+def onboard_batch_from_market(
+    conn: sqlite3.Connection,
+    template_keys: list[str],
+    actor_username: str = "admin",
+) -> dict[str, Any]:
+    """Batch-onboard multiple selected market templates idempotently."""
+    init_hr_schema(conn)
+    onboarded: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for raw_key in (template_keys or []):
+        tkey = str(raw_key or "").strip()
+        if not tkey:
+            continue
+        res = onboard_from_market(conn, tkey, actor_username=actor_username)
+        if res.get("ok") and res.get("employee"):
+            onboarded.append(res["employee"])
+        else:
+            skipped.append(tkey)
+    return {"ok": True, "onboarded": onboarded, "skipped": skipped, "count": len(onboarded)}
+
+
+def polish_custom_jd_via_llm(payload: dict[str, Any]) -> dict[str, Any]:
+    """Optional LLM polish for custom employee recruiting — runs safely outside DB_LOCK."""
+    alias = str(payload.get("alias") or "").strip()[:16]
+    title = str(payload.get("title") or "").strip()[:40]
+    department = str(payload.get("department") or "业务扩展部").strip()[:32]
+    goal = str(payload.get("goal") or payload.get("duties") or "").strip()
+    deliverables = str(payload.get("deliverables") or "").strip()
+    red_lines = str(payload.get("red_lines") or "涉及对外承诺、资金及不可逆操作前必须交主理人拍板确认").strip()
+    if not alias or not title or not llm_gateway.is_llm_ready(slot="primary"):
+        return {}
+
+    polish_prompt = (
+        f"你是组织人力总监阿招。请根据以下用人需求，输出 JSON 完善新员工档案：\n"
+        f"花名：{alias}，岗位：{title}，部门：{department}，目标：{goal}，交付物：{deliverables}，红线：{red_lines}\n"
+        '严格输出 JSON：{"soul_anchor":"一句话职业灵魂锚点","duties":"清晰职责(80字内)","keywords":["关键词1","关键词2","关键词3"],'
+        '"memories":[{"tier":"principle","title":"核心原则","feature":"Feature名","given":"前置","when":"触发","then":"原则要求"},'
+        '{"tier":"procedure","title":"标准做法","feature":"Feature名","given":"前置","when":"触发","then":"执行步骤"}]}'
+    )
+    res = llm_gateway.chat_completion(
+        [{"role": "user", "content": polish_prompt}],
+        slot="primary",
+        temperature=0.4,
+        max_tokens=900,
+        timeout=25,
+    )
+    if not res.get("ok"):
+        return {}
+    parsed = cogmem_gherkin._extract_json_obj(str(res.get("content") or ""))
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def recruit_custom_employee(
+    conn: sqlite3.Connection,
+    payload: dict[str, Any],
+    *,
+    actor_username: str = "admin",
+    use_llm_polish: bool = True,
+    polished_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    init_hr_schema(conn)
+    alias = str(payload.get("alias") or "").strip()[:16]
+    title = str(payload.get("title") or "").strip()[:40]
+    if not alias or not title:
+        return {"ok": False, "error": "请填写员工花名（如：阿法）与岗位名称"}
+
+    real_name = str(payload.get("real_name") or "").strip()[:16] or alias
+    department = str(payload.get("department") or "业务扩展部").strip()[:32]
+    goal = str(payload.get("goal") or payload.get("duties") or "").strip()
+    deliverables = str(payload.get("deliverables") or "").strip()
+    red_lines = str(payload.get("red_lines") or "涉及对外承诺、资金及不可逆操作前必须交主理人拍板确认").strip()
+    zone = str(payload.get("seat_zone") or "strategy").strip()
+    if zone not in ZONE_SEAT_CAPACITIES:
+        zone = "strategy"
+    badge_icon = str(payload.get("badge_icon") or "✨").strip()[:4] or "✨"
+    keywords = payload.get("route_keywords") or []
+    if isinstance(keywords, str):
+        keywords = [x.strip() for x in keywords.replace("，", ",").split(",") if x.strip()]
+
+    duties = goal
+    if deliverables:
+        duties = f"{goal}\n核心交付物：{deliverables}".strip()
+    soul_anchor = str(payload.get("soul_anchor") or "").strip() or (
+        f"以「{title}」专业视角先核对事实边界与交付标准，再输出可落地的结构化结果；遇红线必停下请示。"
+    )
+
+    seed_memories: list[dict[str, Any]] = []
+    parsed = polished_data if isinstance(polished_data, dict) else ({} if not use_llm_polish else polish_custom_jd_via_llm(payload))
+    if parsed:
+        if parsed.get("soul_anchor"):
+            soul_anchor = str(parsed["soul_anchor"]).strip()
+        if parsed.get("duties"):
+            duties = str(parsed["duties"]).strip()
+        if isinstance(parsed.get("keywords"), list) and not keywords:
+            keywords = [str(k).strip() for k in parsed["keywords"] if str(k).strip()][:8]
+        for m in (parsed.get("memories") or [])[:3]:
+            if isinstance(m, dict):
+                gtxt = cogmem_gherkin.ensure_gherkin_format(
+                    str(m.get("title") or title),
+                    {
+                        "feature": m.get("feature") or m.get("title") or title,
+                        "scenarios": [
+                            {
+                                "name": m.get("title") or "核心执行",
+                                "given": m.get("given") or f"已激活「{title}」身份",
+                                "when": m.get("when") or "收到对口业务任务",
+                                "then": m.get("then") or duties[:80],
+                            }
+                        ],
+                    },
+                    tier=str(m.get("tier") or "principle"),
+                )
+                seed_memories.append({"tier": m.get("tier") or "principle", "title": m.get("title") or title, "gherkin": gtxt})
+
+    if not seed_memories:
+        seed_memories = [
+            {
+                "tier": "principle",
+                "title": f"{alias}的岗位红线与职业锚点",
+                "gherkin": cogmem_gherkin.ensure_gherkin_format(
+                    f"{alias}的岗位红线与职业锚点",
+                    f"{soul_anchor}。红线：{red_lines}",
+                    tier="principle",
+                ),
+            },
+            {
+                "tier": "procedure",
+                "title": f"{title}标准交付闭环",
+                "gherkin": cogmem_gherkin.ensure_gherkin_format(
+                    f"{title}标准交付闭环",
+                    f"先核对已知输入与缺口。再按「{duties or title}」输出清晰结论并标明待确认项",
+                    tier="procedure",
+                ),
+            },
+        ]
+
+    if not keywords:
+        keywords = [alias, title[:6], department[:4]]
+
+    tpl = {
+        "template_key": f"custom_{secrets.token_hex(4)}",
+        "alias": alias,
+        "real_name": real_name,
+        "title": title,
+        "department": department,
+        "badge_icon": badge_icon,
+        "tagline": str(payload.get("tagline") or title),
+        "seat_zone": zone,
+        "soul_anchor": soul_anchor,
+        "duties": duties or f"负责{title}相关任务执行与交付。",
+        "red_lines": red_lines,
+        "route_keywords": keywords,
+        "memories": seed_memories,
+    }
+    return _install_employee_from_template(conn, tpl, post_welcome=True, actor_username=actor_username)
+
+
+def update_employee(conn: sqlite3.Connection, agent_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    init_hr_schema(conn)
+    row = conn.execute("SELECT * FROM digital_employees WHERE id = ?", (agent_id,)).fetchone()
+    if not row:
+        return {"ok": False, "error": "数字员工不存在"}
+    title = str(payload.get("title") if "title" in payload else row["title"]).strip()
+    duties = str(payload.get("duties") if "duties" in payload else row["duties"]).strip()
+    soul_anchor = str(payload.get("soul_anchor") if "soul_anchor" in payload else row["soul_anchor"]).strip()
+    red_lines = str(payload.get("red_lines") if "red_lines" in payload else row["red_lines"]).strip()
+    tagline = str(payload.get("tagline") if "tagline" in payload else row["tagline"]).strip()
+    kws = payload.get("route_keywords")
+    if kws is not None:
+        if isinstance(kws, str):
+            kws_list = [x.strip() for x in kws.replace("，", ",").split(",") if x.strip()]
+        else:
+            kws_list = [str(x).strip() for x in kws if str(x).strip()]
+        kws_json = json.dumps(kws_list, ensure_ascii=False)
+    else:
+        kws_json = str(row["route_keywords_json"])
+
+    conn.execute(
+        """
+        UPDATE digital_employees
+        SET title = ?, duties = ?, soul_anchor = ?, red_lines = ?, tagline = ?, route_keywords_json = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (title, duties, soul_anchor, red_lines, tagline, kws_json, now_str(), agent_id),
+    )
+    conn.commit()
+    return {"ok": True, "employee": _emp_public(conn, conn.execute("SELECT * FROM digital_employees WHERE id = ?", (agent_id,)).fetchone())}
+
+
+def archive_employee(conn: sqlite3.Connection, agent_id: str) -> dict[str, Any]:
+    init_hr_schema(conn)
+    row = conn.execute("SELECT * FROM digital_employees WHERE id = ?", (agent_id,)).fetchone()
+    if not row:
+        return {"ok": False, "error": "数字员工不存在"}
+    if str(row["alias"]) in ("阿秘", "阿招"):
+        return {"ok": False, "error": "「阿秘」与「阿招」为核心底座中枢，不可卸岗停用"}
+    conn.execute("UPDATE digital_employees SET status = 'archived', seat_slot_index = -1, updated_at = ? WHERE id = ?", (now_str(), agent_id))
+    conn.commit()
+    return {"ok": True, "alias": str(row["alias"])}
+
+
+def export_employee_as_template(conn: sqlite3.Connection, agent_id: str) -> dict[str, Any] | None:
+    emp = get_employee(conn, agent_id)
+    if not emp:
+        return None
+    mems = cogmem_gherkin.list_memories(conn, emp["id"], include_inactive=False)
+    return {
+        "schema_version": "agent-office-template-v1",
+        "template_key": emp.get("template_key") or f"shared_{emp['alias']}",
+        "category": "导入模板",
+        "alias": emp["alias"],
+        "real_name": emp["real_name"],
+        "title": emp["title"],
+        "department": emp["department_name"],
+        "badge_icon": emp["badge_icon"],
+        "tagline": emp["tagline"],
+        "seat_zone": emp["seat_zone"],
+        "soul_anchor": emp["soul_anchor"],
+        "duties": emp["duties"],
+        "red_lines": emp["red_lines"],
+        "route_keywords": emp["route_keywords"],
+        "avatar_genes": emp["avatar_genes"],
+        "memories": [
+            {
+                "tier": m["tier"],
+                "title": m["title"],
+                "gherkin": m["gherkin_text"],
+                "concepts": m["concepts"],
+            }
+            for m in mems[:12]
+        ],
+    }
+
+
+def import_market_template(conn: sqlite3.Connection, tpl_data: dict[str, Any], actor_username: str = "admin") -> dict[str, Any]:
+    if not isinstance(tpl_data, dict) or not tpl_data.get("alias"):
+        return {"ok": False, "error": "无效的岗位模板 JSON（缺少 alias）"}
+    return _install_employee_from_template(conn, tpl_data, post_welcome=True, actor_username=actor_username)
+
+
+def route_task(conn: sqlite3.Connection, task_text: str) -> dict[str, Any]:
+    """Match the best active specialist employee for a natural language task."""
+    init_hr_schema(conn)
+    employees = list_employees(conn, include_archived=False)
+    text = str(task_text or "").lower()
+    best_emp = None
+    best_score = 0
+    matched_kws: list[str] = []
+
+    for emp in employees:
+        score = 0
+        hits = []
+        if emp["alias"].lower() in text:
+            score += 10
+            hits.append(emp["alias"])
+        for kw in emp.get("route_keywords") or []:
+            k = str(kw).strip().lower()
+            if k and k in text:
+                score += 3 if len(k) >= 3 else 2
+                hits.append(str(kw))
+        # Slight penalty for fallback secretary so specialists win ties
+        if emp["alias"] == "阿秘" and score > 0:
+            score = max(1, score - 1)
+        if score > best_score:
+            best_score = score
+            best_emp = emp
+            matched_kws = hits
+
+    if not best_emp:
+        best_emp = next((e for e in employees if e["alias"] == "阿秘"), employees[0] if employees else None)
+    return {
+        "employee": best_emp,
+        "score": best_score,
+        "matched_keywords": matched_kws,
+        "fallback_to_secretary": best_score == 0,
+    }
+
+
+def _emp_public(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    dept = conn.execute("SELECT name FROM org_departments WHERE id = ?", (d["department_id"],)).fetchone()
+    mem_cnt_row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM cog_memories WHERE agent_id = ? AND active = 1 AND trust_state = 'trusted'",
+        (d["id"],),
+    ).fetchone()
+    enc_cnt_row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM cog_encounters WHERE agent_id = ? AND consumed_by_id = ''",
+        (d["id"],),
+    ).fetchone()
+    try:
+        kws = json.loads(d.pop("route_keywords_json", "[]") or "[]")
+    except Exception:
+        kws = []
+    try:
+        genes = json.loads(d.pop("avatar_genes_json", "{}") or "{}")
+    except Exception:
+        genes = {}
+    d["department_name"] = str(dept["name"]) if dept else "综合部"
+    d["route_keywords"] = kws if isinstance(kws, list) else []
+    d["avatar_genes"] = genes if isinstance(genes, dict) else {}
+    d["memory_count"] = int(mem_cnt_row["cnt"]) if mem_cnt_row else 0
+    d["pending_encounter_count"] = int(enc_cnt_row["cnt"]) if enc_cnt_row else 0
+    return d

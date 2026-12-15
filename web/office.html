@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>口袋办公室 · AgentOffice Core</title>
+  <link rel="stylesheet" href="/static/tokens.css?v=1.0.0" />
+  <style>
+    .off-shell { max-width: 720px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; }
+    .off-top {
+      position: sticky; top: 0; z-index: 20;
+      padding: 10px 14px; background: rgba(245,245,247,0.9); backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--hairline); display: flex; justify-content: space-between; align-items: center;
+    }
+    .off-card.is-fs {
+      position: fixed; inset: 0; z-index: 99; background: #E8E6DF; padding: 10px;
+      display: flex; flex-direction: column;
+    }
+    .off-card.is-fs .off-stage { flex: 1; height: auto !important; }
+    .off-stage { width: 100%; height: 250px; border-radius: 14px; overflow: hidden; border: 1px solid var(--hairline); background: #E8E6DF; }
+  </style>
+</head>
+<body>
+  <div class="off-shell">
+    <header class="off-top">
+      <div>
+        <strong id="offTitle" style="font-size:15.5px;">🏢 口袋办公室</strong>
+        <span class="muted num" id="offCount" style="font-size:12px;margin-left:6px;">0 在岗</span>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <a href="/im" class="btn btn-sm btn-tonal">💬 消息</a>
+        <a href="/" class="btn btn-sm btn-primary">电脑版</a>
+      </div>
+    </header>
+
+    <div style="padding:12px 14px;display:flex;flex-direction:column;gap:12px;">
+      <div id="offCard" class="bento-card off-card" style="padding:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span style="font-weight:600;font-size:13.5px;">2.5D 实时工位沙盘</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="offLoungeBtn" class="btn btn-sm btn-tonal">☕ 开聊</button>
+            <button type="button" id="offFsBtn" class="btn btn-sm btn-tonal">⛶ 全屏</button>
+          </div>
+        </div>
+        <div class="off-stage">
+          <canvas id="offCanvas" style="width:100%;height:100%;display:block;"></canvas>
+        </div>
+        <div id="offFocusBar" class="hidden" style="margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--accent-soft);display:flex;justify-content:space-between;align-items:center;">
+          <div id="offFocusText" style="font-size:13px;font-weight:600;"></div>
+          <a href="/im" class="btn btn-sm btn-primary">发消息</a>
+        </div>
+      </div>
+
+      <div class="bento-card" style="padding:14px;">
+        <div class="seg-group" id="offTabSeg" style="margin-bottom:10px;">
+          <button type="button" class="seg-btn active" data-t="roster">👥 在岗列表</button>
+          <button type="button" class="seg-btn" data-t="lounge">☕ 茶水间</button>
+        </div>
+        <div id="offListRoster" style="display:flex;flex-direction:column;gap:8px;"></div>
+        <div id="offListLounge" class="hidden" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/pixel_office.js?v=1.0.0"></script>
+  <script>
+    (function () {
+      let stage = null;
+      const esc = (s) => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+      async function load() {
+        const r = await fetch('/api/office/snapshot', { credentials: 'same-origin' });
+        if (r.status === 401) { location.href = '/im'; return; }
+        const snap = await r.json();
+        if (!snap || !snap.ok) return;
+        document.getElementById('offTitle').textContent = `🏢 ${snap.studio_name || '办公室'}`;
+        document.getElementById('offCount').textContent = `${(snap.employees || []).length} 在岗`;
+        if (!stage) {
+          stage = new window.AOC_PIXEL_OFFICE.PixelOfficeStage(document.getElementById('offCanvas'), {
+            onSelect(actor) {
+              const bar = document.getElementById('offFocusBar');
+              bar.classList.remove('hidden');
+              document.getElementById('offFocusText').textContent = `${actor.badge_icon || '👤'} ${actor.alias} · ${actor.title || actor.role || ''}`;
+            }
+          });
+          stage.start();
+        }
+        stage.updateSnapshot(snap);
+
+        document.getElementById('offListRoster').innerHTML = (snap.employees || []).map(e => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-radius:10px;background:var(--bg);">
+            <div><strong>${esc(e.badge_icon)} ${esc(e.alias)}</strong> <span class="muted" style="font-size:12px;">${esc(e.title)}</span></div>
+            <span class="badge-soft">${esc(e.state_label)}</span>
+          </div>
+        `).join('');
+
+        const dlg = snap.latest_lounge;
+        document.getElementById('offListLounge').innerHTML = (dlg && dlg.turns)
+          ? dlg.turns.map(t => `<div style="font-size:13px;"><strong>${esc(t.alias)}：</strong>${esc(t.text)}</div>`).join('')
+          : '<div class="muted" style="font-size:13px;">暂无茶水间对话</div>';
+      }
+
+      document.getElementById('offFsBtn').addEventListener('click', () => {
+        const card = document.getElementById('offCard');
+        const fs = card.classList.toggle('is-fs');
+        document.getElementById('offFsBtn').textContent = fs ? '✕ 退出' : '⛶ 全屏';
+      });
+      document.getElementById('offLoungeBtn').addEventListener('click', async () => {
+        await fetch('/api/office/lounge/trigger', { method: 'POST', credentials: 'same-origin' });
+        load();
+      });
+      document.querySelectorAll('#offTabSeg .seg-btn').forEach(b => {
+        b.addEventListener('click', () => {
+          document.querySelectorAll('#offTabSeg .seg-btn').forEach(x => x.classList.remove('active'));
+          b.classList.add('active');
+          const isR = b.dataset.t === 'roster';
+          document.getElementById('offListRoster').classList.toggle('hidden', !isR);
+          document.getElementById('offListLounge').classList.toggle('hidden', isR);
+        });
+      });
+
+      load();
+      setInterval(load, 6000);
+    })();
+  </script>
+</body>
+</html>
