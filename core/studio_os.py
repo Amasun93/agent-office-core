@@ -13,9 +13,19 @@ from typing import Any
 
 from core.db import BASE_DIR, now_str
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.0.1"
 
 BUILTIN_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v3.0.1",
+        "title": "网页端与手机端全面自适应升级（底部五项导航、全视图窄屏排版与安全区适配）",
+        "date": "2026-12-16",
+        "author": "系统内置",
+        "items": [
+            {"tag": "移动端", "tone": "blue", "text": "新增手机端底部五项主导航栏（首页 / 消息 / 工作 / 团队 / 办公室）与侧栏抽屉遮罩，同步未读与待拍板角标并支持安全区留白与防自动放大"},
+            {"tag": "自适应", "tone": "green", "text": "重构桌面、平板（768px–1024px）与手机（<=768px）全视图响应式规则：覆盖对话、工作流画布抽屉、日程日历、弹窗抽屉及 /im 手机全屏排版"},
+        ],
+    },
     {
         "version": "v3.0.0",
         "title": "五项极简工作台架构、统一「📋 工作」中枢与角色解耦",

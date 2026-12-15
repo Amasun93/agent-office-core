@@ -98,10 +98,11 @@ def scan_cleanroom() -> None:
     sb_block = idx_html[sb_start:sb_end]
     assert 'href="/tv"' not in sb_block and 'href="/im"' not in sb_block, "Sidebar still contains redundant /tv or /im links"
     assert 'data-tab="work"' in sb_block and 'data-tab="plugins"' not in sb_block and 'data-tab="byoa"' not in sb_block, "Sidebar should keep only 5 core entries + settings"
+    assert 'id="mobileTabbar"' in idx_html and 'id="sidebarBackdrop"' in idx_html and "viewport-fit=cover" in idx_html, "Missing mobile bottom tabbar, backdrop, or viewport-fit=cover"
     with open(os.path.join(ROOT, "web/static/app.js"), "r", encoding="utf-8") as f:
         app_js = f.read()
     assert "chgAddForm" not in app_js, "Changelog modal should remain strictly AI-maintained without manual input form"
-    print("[PASS] UI beginner de-jargoning & v3.0 5-item sidebar/changelog clean check OK")
+    print("[PASS] UI beginner de-jargoning & v3.0.1 responsive 5-item sidebar/changelog clean check OK")
 
 
 def main() -> None:
@@ -395,9 +396,9 @@ def main() -> None:
         assert st == 200 and bkp["ok"] and "mcp_token" not in json.dumps(bkp) and "password_hash" not in json.dumps(bkp)
         print("[PASS] DSM Studio OS (Dual Changelog, Wish Workshop, Ctrl+K Search, Safe Backup) OK")
 
-        # v2.4.0 - v3.0.0 Checks
+        # v2.4.0 - v3.0.1 Checks
         st, hlth = c.req("GET", "/api/health")
-        assert st == 200 and hlth["version"] == "3.0.0", f"Expected v3.0.0, got {hlth}"
+        assert st == 200 and hlth["version"] == "3.0.1", f"Expected v3.0.1, got {hlth}"
 
         st, sc1 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "周五下午2点安排车贴打样测试"})
         assert st == 200 and sc1["ok"] and "[📋 阿秘（秦秘）日程秘书]" in sc1["reply"]
@@ -627,7 +628,7 @@ def main() -> None:
 
         # v2.7.0 Checks: Upgrade Status, Read-Only MCP Upgrade Assessment & Isolated Git One-Click Upgrade + Conflict Protection
         st_us, us_res = c.req("GET", "/api/upgrade/status")
-        assert st_us == 200 and us_res["app_version"] == "v3.0.0" and us_res["personalizations"]["user_memories_count"] >= 1
+        assert st_us == 200 and us_res["app_version"] == "v3.0.1" and us_res["personalizations"]["user_memories_count"] >= 1
         st_mc, mc_res = c.req(
             "POST",
             "/mcp",

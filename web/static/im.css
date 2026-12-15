@@ -27,14 +27,16 @@
 }
 
 .im-topbar {
-  height: 50px;
-  padding: 0 14px;
+  min-height: 50px;
+  padding: env(safe-area-inset-top) 14px 0;
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -100,6 +102,8 @@
   position: fixed;
   inset: 0;
   max-width: 540px;
+  height: 100vh;
+  height: 100dvh;
   margin: 0 auto;
   z-index: 80;
   background: var(--bg);
@@ -135,4 +139,10 @@
   padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
   background: var(--card);
   border-top: 1px solid var(--hairline);
+}
+@media (max-width: 768px) {
+  .im-shell, .im-chat-overlay { max-width: 100%; border: 0; }
+}
+@media (min-width: 769px) {
+  .im-shell { box-shadow: 0 12px 40px rgba(15, 23, 42, 0.08); }
 }

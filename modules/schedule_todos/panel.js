@@ -61,6 +61,12 @@
         .sch-sec{max-height:360px;}
         .sch-day{min-height:64px;padding:4px;}
       }
+      @media(max-width:640px){
+        .sch-main{padding:10px;}
+        .sch-cal-head,.sch-cal-grid{gap:3px;}
+        .sch-day{min-height:52px;padding:3px;}
+        .sch-row{flex-wrap:wrap;}
+      }
     `;
     document.head.appendChild(st);
   }

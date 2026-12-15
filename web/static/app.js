@@ -36,8 +36,8 @@
     capEmpId: '',
     capData: null,
     _recEmpId: '',
-    appVersion: 'v3.0.0',
-    latestVersion: 'v3.0.0',
+    appVersion: 'v3.0.1',
+    latestVersion: 'v3.0.1',
     llmConfig: null,
     llmBalances: null,
     byoaOverview: null,
@@ -219,15 +219,24 @@
       location.reload();
     });
 
-    document.getElementById('mobMenuBtn').addEventListener('click', () => {
-      document.getElementById('sidebar').classList.toggle('is-open');
-    });
+    document.getElementById('mobMenuBtn').addEventListener('click', toggleMobileSidebar);
 
     document.querySelectorAll('.sidebar .nav-btn[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.getElementById('sidebar').classList.remove('is-open');
+        closeMobileSidebar();
         switchTab(btn.dataset.tab);
       });
+    });
+
+    document.querySelectorAll('#mobileTabbar .mob-tab[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        closeMobileSidebar();
+        switchTab(btn.dataset.tab);
+      });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeMobileSidebar();
     });
 
     document.getElementById('topPresenceSelect').addEventListener('change', async (e) => {
@@ -382,7 +391,7 @@
       state.workflows = boot.workflows || [];
       state.workflowRuns = boot.workflow_runs || [];
       state.workCounts = boot.work_counts || state.workCounts || { waiting_you: 0, running: 0, done: 0, archived: 0 };
-      state.appVersion = boot.app_version || 'v3.0.0';
+      state.appVersion = boot.app_version || 'v3.0.1';
       state.latestVersion = boot.latest_version || state.appVersion;
       if (boot.chat_engines) state.chatEngines = boot.chat_engines;
       state.publicDefaultPwdRisk = !!boot.public_default_pwd_risk;
@@ -510,13 +519,29 @@
       }).join('');
       slot.querySelectorAll('[data-plugin]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          document.getElementById('sidebar').classList.remove('is-open');
+          closeMobileSidebar();
           switchTab('plugin', btn.dataset.plugin);
         });
       });
     }
     const badge = document.getElementById('navPluginsBadge');
     if (badge) badge.textContent = tree.length ? `${tree.length}间已开` : '招人·配室';
+  }
+
+  function closeMobileSidebar() {
+    const sb = document.getElementById('sidebar');
+    const bd = document.getElementById('sidebarBackdrop');
+    if (sb) sb.classList.remove('is-open');
+    if (bd) bd.classList.add('hidden');
+  }
+
+  function toggleMobileSidebar() {
+    const sb = document.getElementById('sidebar');
+    const bd = document.getElementById('sidebarBackdrop');
+    if (!sb) return;
+    const willOpen = !sb.classList.contains('is-open');
+    sb.classList.toggle('is-open', willOpen);
+    if (bd) bd.classList.toggle('hidden', !willOpen);
   }
 
   function setWorkforceSub(sub) {
@@ -542,11 +567,16 @@
 
   function updateWorkBadges() {
     const c = state.workCounts || { waiting_you: 0, running: 0, done: 0, archived: 0 };
+    const waitN = Number(c.waiting_you || 0);
     const wb = document.getElementById('navWorkBadge');
     if (wb) {
-      const waitN = Number(c.waiting_you || 0);
       wb.textContent = String(waitN);
       wb.classList.toggle('hidden', waitN <= 0);
+    }
+    const mb = document.getElementById('mobWorkBadge');
+    if (mb) {
+      mb.textContent = waitN > 99 ? '99+' : String(waitN);
+      mb.classList.toggle('hidden', waitN <= 0);
     }
     const strip = document.getElementById('homeWorkStrip');
     if (strip) {
@@ -755,9 +785,14 @@
       tab = 'workforce';
       pendingWfSub = 'market';
     }
+    closeMobileSidebar();
     state.currentTab = pluginId ? `plugin:${pluginId}` : tab;
     document.querySelectorAll('.sidebar .nav-btn').forEach((b) => {
       const match = pluginId ? b.dataset.plugin === pluginId : b.dataset.tab === tab;
+      b.classList.toggle('active', !!match);
+    });
+    document.querySelectorAll('#mobileTabbar .mob-tab[data-tab]').forEach((b) => {
+      const match = !pluginId && b.dataset.tab === tab;
       b.classList.toggle('active', !!match);
     });
     document.querySelectorAll('.tab-pane').forEach((p) => p.classList.add('hidden'));
@@ -1695,6 +1730,11 @@
     const navB = document.getElementById('navUnreadBadge');
     navB.textContent = String(totalUnread);
     navB.classList.toggle('hidden', totalUnread === 0);
+    const mobB = document.getElementById('mobUnreadBadge');
+    if (mobB) {
+      mobB.textContent = totalUnread > 99 ? '99+' : String(totalUnread);
+      mobB.classList.toggle('hidden', totalUnread === 0);
+    }
 
     const listEl = document.getElementById('deskRoomList');
     listEl.innerHTML = state.rooms.map((r) => `
@@ -5831,6 +5871,8 @@
     openWorkflowQuickPicker,
     confirmSuiteRecommend,
     toggleDesktopSidebar,
+    closeMobileSidebar,
+    toggleMobileSidebar,
     openChangelogModal,
     openWishModal,
     copyWishPrompt,
