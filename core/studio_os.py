@@ -13,9 +13,20 @@ from typing import Any
 
 from core.db import BASE_DIR, now_str
 
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 
 BUILTIN_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v2.9.0",
+        "title": "AI 密钥账户余额自动查询、多平台额度看板与低余额预警",
+        "date": "2026-12-15",
+        "author": "系统内置",
+        "items": [
+            {"tag": "余额", "tone": "blue", "text": "在「⚙️ 系统与 AI 设置」填入并保存 API Key 后自动查询实时余额：原生直连查询 DeepSeek、月之暗面 Kimi、硅基流动现金与赠金，自动探活豆包、通义千问、智谱 GLM 密钥并支持参考余额与一键跳转官网账单"},
+            {"tag": "预警", "tone": "amber", "text": "新增首页 AI 大脑卡片余额直显、单平台低余额预警线与本台累计 Token 消耗统计（5 分钟自动缓存 + 一键并发刷新）"},
+            {"tag": "协同", "tone": "green", "text": "新增只读 MCP 工具 get_ai_provider_balances，电脑端 AI 随时能帮你核查各模型余粮状态"},
+        ],
+    },
     {
         "version": "v2.8.0",
         "title": "自然同事对话体验与瑞驰同款点阵工作流画布、同源 SOP 及流转单",

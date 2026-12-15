@@ -20,7 +20,9 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "default_primary_model": "deepseek-chat",
         "default_fast_model": "deepseek-chat",
         "suggested_models": ["deepseek-chat", "deepseek-reasoner"],
-        "doc_hint": "填 DeepSeek 官网 API Key，deepseek-chat 性价比极高，deepseek-reasoner 适合复杂推理。",
+        "console_url": "https://platform.deepseek.com/top_up",
+        "balance_mode": "api_wallet",
+        "doc_hint": "填 DeepSeek 官网 API Key，deepseek-chat 性价比极高，保存后可自动查询实时余额。",
     },
     {
         "id": "doubao",
@@ -30,6 +32,8 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "default_primary_model": "doubao-1-5-pro-32k-250115",
         "default_fast_model": "doubao-1-5-lite-32k-250115",
         "suggested_models": ["doubao-1-5-pro-32k-250115", "doubao-1-5-lite-32k-250115"],
+        "console_url": "https://console.volcengine.com/finance/fund/account",
+        "balance_mode": "probe_and_manual",
         "doc_hint": "火山方舟可直接填模型名称或您在控制台创建的推理接入点 ID（如 ep-xxxxxxxx）。",
     },
     {
@@ -40,6 +44,8 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "default_primary_model": "qwen-plus",
         "default_fast_model": "qwen-turbo",
         "suggested_models": ["qwen-max", "qwen-plus", "qwen-turbo"],
+        "console_url": "https://billing-cost.console.aliyun.com/home",
+        "balance_mode": "probe_and_manual",
         "doc_hint": "阿里云百炼 DashScope OpenAI 兼容接口。",
     },
     {
@@ -50,7 +56,9 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "default_primary_model": "moonshot-v1-32k",
         "default_fast_model": "moonshot-v1-8k",
         "suggested_models": ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"],
-        "doc_hint": "适合超长项目档案、论文初稿或公文材料处理。",
+        "console_url": "https://platform.moonshot.cn/console/pay",
+        "balance_mode": "api_wallet",
+        "doc_hint": "适合超长项目档案、论文初稿或公文材料处理，保存 Key 后自动同步账户余额。",
     },
     {
         "id": "glm",
@@ -60,6 +68,8 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "default_primary_model": "glm-4-plus",
         "default_fast_model": "glm-4-flash",
         "suggested_models": ["glm-4-plus", "glm-4-flash", "glm-4-air"],
+        "console_url": "https://open.bigmodel.cn/finance/overview",
+        "balance_mode": "probe_and_manual",
         "doc_hint": "glm-4-flash 适合放在轻量槽位跑茶水间与记忆整理。",
     },
     {
@@ -70,7 +80,9 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "default_primary_model": "deepseek-ai/DeepSeek-V3",
         "default_fast_model": "Qwen/Qwen2.5-7B-Instruct",
         "suggested_models": ["deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-7B-Instruct"],
-        "doc_hint": "一个 Key 切换多种开源模型，小模型适合低成本后台整理。",
+        "console_url": "https://cloud.siliconflow.cn/expensebill",
+        "balance_mode": "api_wallet",
+        "doc_hint": "一个 Key 切换多种开源模型，保存后支持自动查询现金与赠金余额。",
     },
     {
         "id": "custom",
@@ -80,7 +92,9 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "default_primary_model": "qwen2.5:7b",
         "default_fast_model": "qwen2.5:7b",
         "suggested_models": ["qwen2.5:7b", "deepseek-r1:8b"],
-        "doc_hint": "支持 Mac mini M2 本地 Ollama 或任意自建 OpenAI 兼容网关。",
+        "console_url": "",
+        "balance_mode": "hybrid_custom",
+        "doc_hint": "支持 Mac mini 本地 Ollama（免费算力）或任意自建 OpenAI 兼容网关。",
     },
 ]
 
@@ -109,6 +123,9 @@ def _default_config() -> dict[str, Any]:
             "api_key": "",
             "primary_model": p["default_primary_model"],
             "fast_model": p["default_fast_model"],
+            "low_balance_cny": "20.00",
+            "manual_balance_cny": "",
+            "balance_note": "",
         }
     return {
         "primary_slot": {"provider": "deepseek", "model": "deepseek-chat"},
@@ -144,6 +161,12 @@ def load_llm_config() -> dict[str, Any]:
                                 defaults["primary_model"] = str(item["primary_model"]).strip()
                             if str(item.get("fast_model") or "").strip():
                                 defaults["fast_model"] = str(item["fast_model"]).strip()
+                            if item.get("low_balance_cny") not in (None, ""):
+                                defaults["low_balance_cny"] = str(item.get("low_balance_cny")).strip()
+                            if item.get("manual_balance_cny") is not None:
+                                defaults["manual_balance_cny"] = str(item.get("manual_balance_cny")).strip()
+                            if item.get("balance_note") is not None:
+                                defaults["balance_note"] = str(item.get("balance_note")).strip()
         except Exception:
             pass
     return cfg
@@ -164,12 +187,20 @@ def save_llm_config(payload: dict[str, Any]) -> dict[str, Any]:
             cur["fast_slot"]["provider"] = p
             cur["fast_slot"]["model"] = m or cur["providers"][p]["fast_model"]
 
+    changed_cache_pids: list[str] = []
     incoming_provs = payload.get("providers")
     if isinstance(incoming_provs, dict):
         for pid, item in incoming_provs.items():
             if pid not in cur["providers"] or not isinstance(item, dict):
                 continue
             target = cur["providers"][pid]
+            old_snapshot = (
+                target.get("api_key"),
+                target.get("base_url"),
+                target.get("enabled"),
+                target.get("low_balance_cny"),
+                target.get("manual_balance_cny"),
+            )
             if "enabled" in item:
                 target["enabled"] = bool(item["enabled"])
             if "base_url" in item and str(item["base_url"]).strip():
@@ -178,12 +209,28 @@ def save_llm_config(payload: dict[str, Any]) -> dict[str, Any]:
                 target["primary_model"] = str(item["primary_model"]).strip()
             if "fast_model" in item and str(item["fast_model"]).strip():
                 target["fast_model"] = str(item["fast_model"]).strip()
+            if "low_balance_cny" in item:
+                lv = str(item.get("low_balance_cny") or "").strip()
+                target["low_balance_cny"] = lv or "20.00"
+            if "manual_balance_cny" in item:
+                target["manual_balance_cny"] = str(item.get("manual_balance_cny") or "").strip()
+            if "balance_note" in item:
+                target["balance_note"] = str(item.get("balance_note") or "").strip()
             if item.get("clear_api_key"):
                 target["api_key"] = ""
             elif "api_key" in item:
                 new_k = str(item["api_key"] or "").strip()
                 if new_k and "****" not in new_k:
                     target["api_key"] = new_k
+            new_snapshot = (
+                target.get("api_key"),
+                target.get("base_url"),
+                target.get("enabled"),
+                target.get("low_balance_cny"),
+                target.get("manual_balance_cny"),
+            )
+            if new_snapshot != old_snapshot:
+                changed_cache_pids.append(pid)
 
     # Keep slot model synced if caller changed provider primary_model/fast_model without explicit slot override
     for slot_key, model_field in (("primary_slot", "primary_model"), ("fast_slot", "fast_model")):
@@ -198,6 +245,12 @@ def save_llm_config(payload: dict[str, Any]) -> dict[str, Any]:
         os.chmod(path, 0o600)
     except Exception:
         pass
+    if changed_cache_pids:
+        try:
+            from core import llm_balances
+            llm_balances.invalidate_balance_cache(changed_cache_pids)
+        except Exception:
+            pass
     return get_public_llm_config()
 
 
@@ -219,11 +272,16 @@ def get_public_llm_config() -> dict[str, Any]:
                 "name": meta["name"],
                 "badge": meta["badge"],
                 "doc_hint": meta["doc_hint"],
+                "console_url": meta.get("console_url", ""),
+                "balance_mode": meta.get("balance_mode", "probe_and_manual"),
                 "suggested_models": meta["suggested_models"],
                 "enabled": bool(st.get("enabled")),
                 "base_url": str(st.get("base_url") or meta["base_url"]),
                 "primary_model": str(st.get("primary_model") or meta["default_primary_model"]),
                 "fast_model": str(st.get("fast_model") or meta["default_fast_model"]),
+                "low_balance_cny": str(st.get("low_balance_cny") or "20.00"),
+                "manual_balance_cny": str(st.get("manual_balance_cny") or ""),
+                "balance_note": str(st.get("balance_note") or ""),
                 "has_key": bool(raw_key),
                 "api_key_masked": mask_api_key(raw_key),
                 "configured": configured,
@@ -318,13 +376,20 @@ def chat_completion(
         content = str((msg or {}).get("content") or "").strip()
         if not content and (msg or {}).get("reasoning_content"):
             content = str(msg.get("reasoning_content") or "").strip()
+        usage_obj = parsed.get("usage") or {}
+        if content:
+            try:
+                from core import llm_balances
+                llm_balances.record_llm_usage(pid, str(parsed.get("model") or model), usage_obj)
+            except Exception:
+                pass
         return {
             "ok": bool(content),
             "content": content,
             "provider": pid,
             "model": str(parsed.get("model") or model),
             "latency_ms": latency_ms,
-            "usage": parsed.get("usage") or {},
+            "usage": usage_obj,
             "error": "" if content else "模型返回内容为空",
         }
     except urllib.error.HTTPError as e:
@@ -393,12 +458,21 @@ def test_provider_connection(
         if choices and isinstance(choices[0], dict):
             msg = choices[0].get("message") or {}
             reply = str(msg.get("content") or msg.get("reasoning_content") or "").strip()
+        used_model = str(raw.get("model") or model)
+        balance_preview: dict[str, Any] = {}
+        try:
+            from core import llm_balances
+            llm_balances.record_llm_usage(provider_id, used_model, raw.get("usage") or {})
+            balance_preview = llm_balances.format_live_probe_preview(provider_id, base_url, api_key, p_cfg)
+        except Exception:
+            pass
         return {
             "ok": True,
             "provider": provider_id,
-            "model": str(raw.get("model") or model),
+            "model": used_model,
             "latency_ms": latency_ms,
             "reply": reply[:80] or "OK",
+            "balance_preview": balance_preview,
         }
     except urllib.error.HTTPError as e:
         err_body = ""

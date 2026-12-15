@@ -33,6 +33,7 @@ from core import (
     hr_workforce,
     iam_collab,
     im_collab,
+    llm_balances,
     llm_gateway,
     mcp_hub,
     org_capabilities,
@@ -361,6 +362,9 @@ def _build_builtin_mcp_tools() -> list[dict[str, Any]]:
             finally:
                 conn.close()
 
+    def _t_get_ai_provider_balances(args: dict[str, Any]) -> dict[str, Any]:
+        return llm_balances.get_llm_balances(force_refresh=bool(args.get("refresh", False)))
+
     return [
         {
             "name": "list_digital_employees",
@@ -518,6 +522,17 @@ def _build_builtin_mcp_tools() -> list[dict[str, Any]]:
                 "required": ["run_id", "action"],
             },
             "handler": _t_advance_workflow_run,
+        },
+        {
+            "name": "get_ai_provider_balances",
+            "description": "查询工作台已配置的各大模型 API 密钥账户余额、可用状态、低余额预警与本台累计 Token 消耗",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "refresh": {"type": "boolean", "description": "是否跳过 5 分钟缓存并实时并发刷新"},
+                },
+            },
+            "handler": _t_get_ai_provider_balances,
         },
     ]
 
@@ -1061,6 +1076,10 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             cfg["ok"] = True
             return self._send_json(200, cfg)
 
+        if path == "/api/llm/balances":
+            force_refresh = str((query.get("refresh") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+            return self._send_json(200, llm_balances.get_llm_balances(force_refresh=force_refresh))
+
         if path == "/api/employees":
             with db.DB_LOCK:
                 conn = db.get_db()
@@ -1394,6 +1413,14 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
 
         if path == "/api/llm/config":
             saved = llm_gateway.save_llm_config(body)
+            saved["ok"] = True
+            return self._send_json(200, saved)
+
+        if path == "/api/llm/provider/clear-key":
+            pid = str(body.get("provider") or "").strip()
+            if not pid:
+                return self._send_json(400, {"ok": False, "error": "缺少 provider 参数"})
+            saved = llm_gateway.save_llm_config({"providers": {pid: {"clear_api_key": True}}})
             saved["ok"] = True
             return self._send_json(200, saved)
 

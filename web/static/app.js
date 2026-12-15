@@ -31,9 +31,10 @@
     capEmpId: '',
     capData: null,
     _recEmpId: '',
-    appVersion: 'v2.8.0',
-    latestVersion: 'v2.8.0',
+    appVersion: 'v2.9.0',
+    latestVersion: 'v2.9.0',
     llmConfig: null,
+    llmBalances: null,
     officeSnap: null,
     officeStage: null,
     currentTab: 'home',
@@ -373,7 +374,7 @@
       state.officeTree = boot.office_tree || [];
       state.workflows = boot.workflows || [];
       state.workflowRuns = boot.workflow_runs || [];
-      state.appVersion = boot.app_version || 'v2.8.0';
+      state.appVersion = boot.app_version || 'v2.9.0';
       state.latestVersion = boot.latest_version || state.appVersion;
       state.publicDefaultPwdRisk = !!boot.public_default_pwd_risk;
       state.officeSnap = boot.office || null;
@@ -419,10 +420,10 @@
 
     if (llmRes.ok) {
       state.llmConfig = llmRes;
-      document.getElementById('kpiLlmStatus').textContent = llmRes.any_configured ? '已连好大脑' : '待填入密钥';
-      document.getElementById('kpiLlmModel').textContent = `${llmRes.primary_slot.provider} · ${llmRes.primary_slot.model}`;
+      updateHomeLlmKpi();
       updateCompactWarnBar();
       renderLlmSettings();
+      loadLlmBalances(false);
     }
     loadClientMcpConfig();
     loadCapabilityHubConfig();
@@ -3466,6 +3467,182 @@
     document.getElementById('llmKeyDrawer').classList.toggle('hidden');
   }
 
+  function _balTagCls(status) {
+    if (status === 'ok') return 'badge-green';
+    if (status === 'low') return 'badge-amber';
+    if (status === 'depleted' || status === 'error') return 'badge-red';
+    return '';
+  }
+
+  function updateHomeLlmKpi() {
+    const stEl = document.getElementById('kpiLlmStatus');
+    const modEl = document.getElementById('kpiLlmModel');
+    if (!stEl || !modEl || !state.llmConfig) return;
+    const cfg = state.llmConfig;
+    const bal = state.llmBalances;
+    const pb = bal && bal.primary_balance;
+    if (!cfg.any_configured && (!pb || !pb.configured)) {
+      stEl.textContent = '待填入密钥';
+      stEl.style.color = '';
+      modEl.textContent = `${cfg.primary_slot.provider} · ${cfg.primary_slot.model}`;
+      return;
+    }
+    if (pb && pb.configured) {
+      if (pb.status === 'depleted') {
+        stEl.textContent = `🔴 ${pb.primary_value}`;
+        stEl.style.color = 'var(--red)';
+      } else if (pb.status === 'low') {
+        stEl.textContent = `⚠️ 偏低 · ${pb.primary_value}`;
+        stEl.style.color = '#b45309';
+      } else {
+        stEl.textContent = `已连通 · ${pb.primary_value}`;
+        stEl.style.color = 'var(--green)';
+      }
+      const lowExtra = bal.low_count > 0 && pb.status === 'ok' ? ` · ⚠️ ${bal.low_count} 项余额偏低` : '';
+      modEl.textContent = `${cfg.primary_slot.provider} · ${cfg.primary_slot.model}${lowExtra}`;
+    } else {
+      stEl.textContent = '已连好大脑';
+      stEl.style.color = 'var(--green)';
+      modEl.textContent = `${cfg.primary_slot.provider} · ${cfg.primary_slot.model}`;
+    }
+  }
+
+  async function loadLlmBalances(forceRefresh = false) {
+    const btn = document.getElementById('llmBalRefreshBtn');
+    if (btn && forceRefresh) {
+      btn.disabled = true;
+      btn.textContent = '🔄 查询中...';
+    }
+    try {
+      const res = await api('/api/llm/balances' + (forceRefresh ? '?refresh=1' : ''));
+      if (res && res.ok) {
+        state.llmBalances = res;
+        renderLlmBalances();
+        updateHomeLlmKpi();
+        updateCompactWarnBar();
+      }
+    } catch {
+      // Keep UI responsive on transient network error
+    } finally {
+      const btnAfter = document.getElementById('llmBalRefreshBtn');
+      if (btnAfter) {
+        btnAfter.disabled = false;
+        btnAfter.textContent = '🔄 刷新全部余额';
+      }
+    }
+  }
+
+  function renderLlmBalances() {
+    const box = document.getElementById('llmBalanceOverviewBox');
+    const data = state.llmBalances;
+    if (!box) return;
+    if (!data || !Array.isArray(data.items)) {
+      box.innerHTML = '';
+      return;
+    }
+    const items = data.items;
+    const configuredItems = items.filter((it) => it.configured);
+    let summaryTag = '<span class="badge-soft">尚未配置密钥</span>';
+    if (configuredItems.length) {
+      if (data.low_count > 0) {
+        summaryTag = `<span class="badge-soft badge-amber">⚠️ ${data.low_count} 项余额偏低 / 用完</span>`;
+      } else if (data.error_count > 0) {
+        summaryTag = `<span class="badge-soft badge-red">⚠️ ${data.error_count} 项探活异常</span>`;
+      } else {
+        summaryTag = `<span class="badge-soft badge-green">✓ 已配 ${configuredItems.length} 路 · 状态正常</span>`;
+      }
+    }
+
+    const tokInfo = data.total_tokens > 0
+      ? `<span class="muted num" style="font-size:12px;">今日消耗 ${data.today_tokens.toLocaleString()} Tokens · 累计 ${data.total_tokens.toLocaleString()}</span>`
+      : '<span class="muted" style="font-size:12px;">支持直查 DeepSeek / Kimi / 硅基流动余额，及豆包/千问/智谱探活与参考余额</span>';
+
+    const cardsHtml = configuredItems.length
+      ? `<div class="pb-grid">
+          ${configuredItems.map((it) => {
+            const cls = it.status === 'low' ? 'is-low' : (it.status === 'depleted' ? 'is-depleted' : (it.status === 'error' ? 'is-error' : ''));
+            const tcls = _balTagCls(it.status);
+            return `
+              <div class="pb-card ${cls}">
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+                    <div style="min-width:0;">
+                      <strong style="font-size:13.5px;color:var(--text-1);">${esc(it.name)}</strong>
+                      <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;">
+                        ${it.is_primary ? '<span class="badge-soft badge-blue">主力大脑</span>' : ''}
+                        ${it.is_fast ? '<span class="badge-soft">轻量槽</span>' : ''}
+                      </div>
+                    </div>
+                    <span class="badge-soft ${tcls}">${esc(it.status_label)}</span>
+                  </div>
+                  <div class="pb-val" style="margin-top:8px;">${esc(it.primary_value)}</div>
+                  <div class="pb-sub" style="margin-top:4px;">${esc(it.secondary)}</div>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding-top:6px;border-top:1px dashed var(--hairline);">
+                  <span class="muted" style="font-size:11px;">${it.checked_at ? `更新 ${esc(it.checked_at.slice(5, 16))}` : '已保存'}</span>
+                  ${it.console_url ? `<a href="${esc(it.console_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-tonal" style="height:24px;padding:0 8px;font-size:11px;text-decoration:none;">${esc(it.action_label || '官网账单 ↗')}</a>` : ''}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>`
+      : `<div class="muted" style="font-size:12.5px;margin-top:8px;padding:10px 12px;border-radius:10px;background:#fff;border:1px dashed var(--hairline);">👇 在下方任选一个大模型卡片填入 API Key 并点 <strong>「💾 保存 AI 密钥配置」</strong>，保存后这里就会自动拉取并展示账户余额、预警线和消耗统计。</div>`;
+
+    box.innerHTML = `
+      <div class="pb-strip-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:14px;">💳 已配 AI 账户余额与额度实况</strong>
+              ${summaryTag}
+            </div>
+            <div style="margin-top:3px;">${tokInfo}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            ${data.updated_at ? `<span class="muted" style="font-size:11.5px;">刷新 ${esc(data.updated_at.slice(11, 16))}</span>` : ''}
+            <button id="llmBalRefreshBtn" type="button" class="btn btn-sm btn-tonal" onclick="AOC.loadLlmBalances(true)">🔄 刷新全部余额</button>
+          </div>
+        </div>
+        ${cardsHtml}
+      </div>
+    `;
+
+    // Update each provider card badge & live balance strip in-place without disturbing inputs
+    const byId = {};
+    items.forEach((it) => { byId[it.id] = it; });
+    document.querySelectorAll('#llmProvidersGrid [data-pid]').forEach((card) => {
+      const it = byId[card.dataset.pid];
+      if (!it) return;
+      const badgeEl = card.querySelector('.llm-card-status-badge');
+      if (badgeEl) {
+        if (it.configured) {
+          badgeEl.className = `badge-soft llm-card-status-badge ${_balTagCls(it.status)}`;
+          badgeEl.textContent = `${it.status_label} · ${it.primary_value}`;
+        } else {
+          badgeEl.className = 'badge-soft llm-card-status-badge';
+          badgeEl.textContent = it.badge || '未配置';
+        }
+      }
+      const slotEl = card.querySelector('.llm-card-bal-slot');
+      if (slotEl) {
+        if (!it.configured) {
+          slotEl.innerHTML = '';
+        } else {
+          const bcls = it.status === 'low' ? 'is-low' : (it.status === 'depleted' ? 'is-depleted' : (it.status === 'error' ? 'is-error' : ''));
+          slotEl.innerHTML = `
+            <div class="llm-bal-bar ${bcls}">
+              <div style="min-width:0;flex:1;">
+                <strong class="num" style="font-size:13px;">${esc(it.primary_value)}</strong>
+                <div class="muted" style="font-size:11px;margin-top:2px;">${esc(it.secondary)}</div>
+              </div>
+              ${it.console_url ? `<a href="${esc(it.console_url)}" target="_blank" rel="noopener noreferrer" style="font-size:11.5px;color:var(--accent);text-decoration:none;white-space:nowrap;">${esc(it.action_label || '账单 ↗')}</a>` : ''}
+            </div>
+          `;
+        }
+      }
+    });
+  }
+
   function renderLlmSettings() {
     const cfg = state.llmConfig;
     if (!cfg) return;
@@ -3480,27 +3657,48 @@
     fSel.value = cfg.fast_slot.provider;
     document.getElementById('slotFastModel').value = cfg.fast_slot.model;
 
-    document.getElementById('llmProvidersGrid').innerHTML = provs.map((p) => `
-      <div class="bento-card" style="padding:14px 16px;background:var(--bg);" data-pid="${esc(p.id)}">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-          <div>
-            <strong>${esc(p.name)}</strong>
-            <span class="badge-soft ${p.configured ? 'badge-green' : ''}" style="margin-left:4px;">${p.configured ? '已连通' : esc(p.badge)}</span>
+    document.getElementById('llmProvidersGrid').innerHTML = provs.map((p) => {
+      const showManual = p.balance_mode === 'probe_and_manual' || p.balance_mode === 'hybrid_custom';
+      return `
+        <div class="bento-card" style="padding:14px 16px;background:var(--bg);" data-pid="${esc(p.id)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>${esc(p.name)}</strong>
+              <span class="badge-soft llm-card-status-badge ${p.configured ? 'badge-green' : ''}">${p.configured ? '已连通' : esc(p.badge)}</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              ${p.has_key ? `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);padding:0 6px;height:28px;font-size:11.5px;" onclick="AOC.clearProviderKey('${esc(p.id)}', '${esc(p.name)}')">清空</button>` : ''}
+              <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.testProvider('${esc(p.id)}')">⚡ 测一下通不通</button>
+            </div>
           </div>
-          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.testProvider('${esc(p.id)}')">⚡ 测一下通不通</button>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:7px;">
-          <input class="inp llm-url" placeholder="接口网址" value="${esc(p.base_url)}" style="height:34px;font-size:12.5px;" />
-          <input class="inp llm-key" type="password" autocomplete="new-password" placeholder="${p.has_key ? '已保存密钥 ' + esc(p.api_key_masked) + '（留空不变）' : '填入你的 API Key'}" style="height:34px;font-size:12.5px;" />
-          <div style="display:flex;gap:6px;">
-            <input class="inp llm-pm" placeholder="常用模型" value="${esc(p.primary_model)}" style="height:34px;font-size:12.5px;" />
-            <input class="inp llm-fm" placeholder="轻量模型" value="${esc(p.fast_model)}" style="height:34px;font-size:12.5px;" />
+          <div class="llm-card-bal-slot" style="margin-bottom:8px;"></div>
+          <div style="display:flex;flex-direction:column;gap:7px;">
+            <input class="inp llm-url" placeholder="接口网址" value="${esc(p.base_url)}" style="height:34px;font-size:12.5px;" />
+            <input class="inp llm-key" type="password" autocomplete="new-password" placeholder="${p.has_key ? '已保存密钥 ' + esc(p.api_key_masked) + '（留空不变）' : '填入你的 API Key'}" style="height:34px;font-size:12.5px;" />
+            <div style="display:flex;gap:6px;">
+              <input class="inp llm-pm" placeholder="常用模型" value="${esc(p.primary_model)}" style="height:34px;font-size:12.5px;" />
+              <input class="inp llm-fm" placeholder="轻量模型" value="${esc(p.fast_model)}" style="height:34px;font-size:12.5px;" />
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:4px;flex:1;min-width:120px;">
+                <span class="muted" style="font-size:11.5px;white-space:nowrap;">预警线 ¥</span>
+                <input class="inp llm-low-cny" type="number" step="1" min="0" value="${esc(p.low_balance_cny || '20.00')}" style="height:30px;font-size:12px;" title="余额低于此金额时在首页与设置页黄标提醒" />
+              </div>
+              ${showManual ? `
+                <div style="display:flex;align-items:center;gap:4px;flex:1;min-width:130px;">
+                  <span class="muted" style="font-size:11.5px;white-space:nowrap;">参考余额 ¥</span>
+                  <input class="inp llm-manual-cny" type="number" step="0.01" min="0" placeholder="选填" value="${esc(p.manual_balance_cny || '')}" style="height:30px;font-size:12px;" title="官方接口暂不回传余额时，可登记从官网查到的参考余粮" />
+                </div>
+              ` : ''}
+              ${p.console_url ? `<a href="${esc(p.console_url)}" target="_blank" rel="noopener noreferrer" style="font-size:11.5px;color:var(--accent);text-decoration:none;white-space:nowrap;">官方账单/充值 ↗</a>` : ''}
+            </div>
+            <div class="muted" style="font-size:11.5px;">${esc(p.doc_hint)}</div>
+            <div class="llm-test-res muted" style="font-size:12px;"></div>
           </div>
-          <div class="muted" style="font-size:11.5px;">${esc(p.doc_hint)}</div>
-          <div class="llm-test-res muted" style="font-size:12px;"></div>
         </div>
-      </div>
-    `).join('');
+      `;
+    }).join('');
+    if (state.llmBalances) renderLlmBalances();
   }
 
   async function saveLlmConfig() {
@@ -3508,12 +3706,16 @@
     document.querySelectorAll('#llmProvidersGrid [data-pid]').forEach((card) => {
       const pid = card.dataset.pid;
       const keyVal = card.querySelector('.llm-key').value.trim();
+      const lowEl = card.querySelector('.llm-low-cny');
+      const manEl = card.querySelector('.llm-manual-cny');
       providers[pid] = {
         enabled: true,
         base_url: card.querySelector('.llm-url').value.trim(),
         primary_model: card.querySelector('.llm-pm').value.trim(),
         fast_model: card.querySelector('.llm-fm').value.trim(),
+        low_balance_cny: lowEl ? lowEl.value.trim() : '20.00',
       };
+      if (manEl) providers[pid].manual_balance_cny = manEl.value.trim();
       if (keyVal) providers[pid].api_key = keyVal;
     });
     const res = await api('/api/llm/config', {
@@ -3531,10 +3733,23 @@
       },
     });
     if (res.ok) {
-      toast('AI 大脑密钥已安全保存');
+      toast('AI 密钥已安全保存，正在自动查询最新余额...');
       await loadAllMeta();
+      await loadLlmBalances(true);
     } else {
       toast(res.error || '保存失败');
+    }
+  }
+
+  async function clearProviderKey(pid, pname) {
+    if (!confirm(`确定清空「${pname || pid}」保存的 API Key 吗？`)) return;
+    const res = await api('/api/llm/provider/clear-key', { method: 'POST', body: { provider: pid } });
+    if (res.ok) {
+      toast(`已清空「${pname || pid}」密钥`);
+      await loadAllMeta();
+      await loadLlmBalances(true);
+    } else {
+      toast(res.error || '清空失败');
     }
   }
 
@@ -3553,7 +3768,10 @@
       },
     });
     if (res.ok) {
-      out.textContent = `✓ 连上了 (${res.latency_ms}ms) · 回复正常`;
+      const balTxt = (res.balance_preview && res.balance_preview.primary_value)
+        ? ` · 余额/状态：${res.balance_preview.primary_value}`
+        : '';
+      out.textContent = `✓ 连上了 (${res.latency_ms}ms) · 回复正常${balTxt}`;
       out.style.color = 'var(--green)';
     } else {
       out.textContent = `✕ 连不上: ${res.error}`;
@@ -3611,7 +3829,8 @@
     if (!bar || !txt) return;
     const needPwd = state.user && state.user.must_change_pwd;
     const needLlm = state.llmConfig && !state.llmConfig.any_configured;
-    if (!needPwd && !needLlm) {
+    const lowItems = (state.llmBalances && state.llmBalances.low_items) || [];
+    if (!needPwd && !needLlm && !lowItems.length) {
       bar.classList.add('hidden');
       bar.style.borderColor = '';
       return;
@@ -3619,6 +3838,13 @@
     if (state.publicDefaultPwdRisk && needPwd) {
       txt.textContent = '⚠️ 安全紧急提醒：当前正在通过非本机地址访问工作台且仍在使用默认密码 admin123，请立即前往设置修改密码！';
       bar.style.borderColor = '#dc2626';
+      bar.classList.remove('hidden');
+      return;
+    }
+    if (!needPwd && !needLlm && lowItems.length) {
+      const desc = lowItems.map((x) => `${x.name} (${x.primary_value})`).join('、');
+      txt.textContent = `⚠️ AI 余额预警：${desc}，建议前往「系统与 AI 设置」及时充值或核对。`;
+      bar.style.borderColor = '#d97706';
       bar.classList.remove('hidden');
       return;
     }
@@ -4867,7 +5093,10 @@
     hint.style.color = 'var(--text-2)';
     const res = await api('/api/llm/test', { method: 'POST', body: { provider: pid, base_url: url, api_key: key, model } });
     if (res.ok) {
-      hint.textContent = `✓ 连上了 (${res.latency_ms}ms) · 对话正常`;
+      const balTxt = (res.balance_preview && res.balance_preview.primary_value)
+        ? ` · 余额/状态：${res.balance_preview.primary_value}`
+        : '';
+      hint.textContent = `✓ 连上了 (${res.latency_ms}ms) · 对话正常${balTxt}`;
       hint.style.color = 'var(--green)';
     } else {
       hint.textContent = `✕ 连不上: ${res.error}`;
@@ -4890,8 +5119,9 @@
       },
     });
     if (res.ok) {
-      toast('AI 密钥已保存');
+      toast('AI 密钥已保存，正在查验余额');
       await loadAllMeta();
+      loadLlmBalances(true);
       openOnboardingWizard(3);
     }
   }
@@ -5047,6 +5277,8 @@
     archiveEmp,
     togglePlugin,
     toggleKeyDrawer,
+    loadLlmBalances,
+    clearProviderKey,
     testProvider,
     openOnboardingWizard,
     dismissChecklist,

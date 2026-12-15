@@ -381,9 +381,9 @@ def main() -> None:
         assert st == 200 and bkp["ok"] and "mcp_token" not in json.dumps(bkp) and "password_hash" not in json.dumps(bkp)
         print("[PASS] DSM Studio OS (Dual Changelog, Wish Workshop, Ctrl+K Search, Safe Backup) OK")
 
-        # v2.4.0 / v2.5.0 / v2.6.0 / v2.7.0 / v2.8.0 Checks
+        # v2.4.0 / v2.5.0 / v2.6.0 / v2.7.0 / v2.8.0 / v2.9.0 Checks
         st, hlth = c.req("GET", "/api/health")
-        assert st == 200 and hlth["version"] == "2.8.0", f"Expected v2.8.0, got {hlth}"
+        assert st == 200 and hlth["version"] == "2.9.0", f"Expected v2.9.0, got {hlth}"
 
         st, sc1 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "周五下午2点安排车贴打样测试"})
         assert st == 200 and sc1["ok"] and "[📋 阿秘（秦秘）日程秘书]" in sc1["reply"]
@@ -593,7 +593,7 @@ def main() -> None:
 
         # v2.7.0 Checks: Upgrade Status, Read-Only MCP Upgrade Assessment & Isolated Git One-Click Upgrade + Conflict Protection
         st_us, us_res = c.req("GET", "/api/upgrade/status")
-        assert st_us == 200 and us_res["app_version"] == "v2.8.0" and us_res["personalizations"]["user_memories_count"] >= 1
+        assert st_us == 200 and us_res["app_version"] == "v2.9.0" and us_res["personalizations"]["user_memories_count"] >= 1
         st_mc, mc_res = c.req(
             "POST",
             "/mcp",
@@ -621,6 +621,100 @@ def main() -> None:
         st_mwf, mwf = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "list_workflow_runs", "arguments": {}}}, extra_headers={"Authorization": f"Bearer {mcp_tok}"})
         assert st_mwf == 200 and "杯架测试单" in mwf["result"]["content"][0]["text"]
         print("[PASS] v2.8.0 Natural Colleague Dialogue, Workflow Canvas Edges/SOP & Runs Loopback OK")
+
+        # v2.9.0 Checks: AI Provider Key Balance Query, Low-Balance Warning, Token Usage Ledger, Cache Invalidation & MCP Tool
+        import threading as _th
+        from http.server import BaseHTTPRequestHandler as _MockHandler, ThreadingHTTPServer as _MockSrv
+
+        class _MockAiProviderHandler(_MockHandler):
+            def log_message(self, format, *args):
+                return
+
+            def _send(self, code, obj):
+                raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                auth = self.headers.get("Authorization") or ""
+                if self.path == "/deepseek/user/balance":
+                    if "lowbalance" in auth:
+                        return self._send(200, {"is_available": True, "balance_infos": [{"currency": "CNY", "total_balance": "5.20", "topped_up_balance": "5.20", "granted_balance": "0.00"}]})
+                    return self._send(200, {"is_available": True, "balance_infos": [{"currency": "CNY", "total_balance": "126.80", "topped_up_balance": "106.80", "granted_balance": "20.00"}]})
+                if self.path == "/kimi/v1/users/me/balance":
+                    return self._send(200, {"code": 0, "data": {"available_balance": 68.5, "cash_balance": 48.5, "voucher_balance": 20.0}})
+                if self.path == "/silicon/v1/user/info":
+                    return self._send(200, {"code": 20000, "data": {"totalBalance": "42.00", "chargeBalance": "30.00", "giftBalance": "12.00"}})
+                if self.path == "/doubao/api/v3/models":
+                    return self._send(200, {"object": "list", "data": [{"id": "doubao-1-5-pro"}, {"id": "doubao-1-5-lite"}]})
+                return self._send(404, {"error": "not found"})
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 0:
+                    self.rfile.read(length)
+                if self.path == "/deepseek/v1/chat/completions":
+                    return self._send(200, {"id": "cmpl_mock", "model": "deepseek-chat", "choices": [{"message": {"role": "assistant", "content": "OK"}}], "usage": {"prompt_tokens": 80, "completion_tokens": 120, "total_tokens": 200}})
+                return self._send(404, {"error": "not found"})
+
+        mock_srv = _MockSrv(("127.0.0.1", 0), _MockAiProviderHandler)
+        mock_port = mock_srv.server_address[1]
+        mock_th = _th.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_th.start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_port}"
+            st_sv, _ = c.req("POST", "/api/llm/config", {
+                "primary_slot": {"provider": "deepseek", "model": "deepseek-chat"},
+                "providers": {
+                    "deepseek": {"base_url": f"{mock_base}/deepseek/v1", "api_key": "sk-mockok1234567890", "low_balance_cny": "20.00"},
+                    "kimi": {"base_url": f"{mock_base}/kimi/v1", "api_key": "sk-kimiok1234567890", "low_balance_cny": "20.00"},
+                    "siliconflow": {"base_url": f"{mock_base}/silicon/v1", "api_key": "sk-silok1234567890", "low_balance_cny": "20.00"},
+                    "doubao": {"base_url": f"{mock_base}/doubao/api/v3", "api_key": "sk-doubaook12345678", "manual_balance_cny": "15.00", "low_balance_cny": "30.00"},
+                },
+            })
+            assert st_sv == 200
+            st_bal, bal_res = c.req("GET", "/api/llm/balances?refresh=1")
+            assert st_bal == 200 and bal_res["ok"] and bal_res["configured_count"] >= 4
+            by_pid = {it["id"]: it for it in bal_res["items"]}
+            assert by_pid["deepseek"]["primary_value"] == "¥126.80" and by_pid["deepseek"]["status"] == "ok"
+            assert by_pid["kimi"]["primary_value"] == "¥68.50" and by_pid["kimi"]["status"] == "ok"
+            assert by_pid["siliconflow"]["primary_value"] == "¥42.00" and by_pid["siliconflow"]["status"] == "ok"
+            assert by_pid["doubao"]["primary_value"] == "参考 ¥15.00" and by_pid["doubao"]["status"] == "low"
+            assert bal_res["low_count"] == 1
+
+            st_tst, tst_res = c.req("POST", "/api/llm/test", {"provider": "deepseek"})
+            assert st_tst == 200 and tst_res["ok"] and tst_res["balance_preview"]["primary_value"] == "¥126.80"
+            st_bal2, bal_res2 = c.req("GET", "/api/llm/balances")
+            by_pid2 = {it["id"]: it for it in bal_res2["items"]}
+            assert by_pid2["deepseek"]["usage_tokens_total"] >= 200 and "200 Tokens" in by_pid2["deepseek"]["secondary"]
+
+            # Switching DeepSeek key invalidates cache immediately and surfaces low-balance warning
+            st_low, _ = c.req("POST", "/api/llm/config", {"providers": {"deepseek": {"api_key": "sk-lowbalance123456"}}})
+            assert st_low == 200
+            st_bal3, bal_res3 = c.req("GET", "/api/llm/balances")
+            by_pid3 = {it["id"]: it for it in bal_res3["items"]}
+            assert by_pid3["deepseek"]["primary_value"] == "¥5.20" and by_pid3["deepseek"]["status"] == "low"
+            assert bal_res3["primary_balance"]["id"] == "deepseek" and bal_res3["low_count"] == 2
+
+            # Read-only MCP tool check for get_ai_provider_balances
+            _, ro_bal_k = c.req("POST", "/api/mcp/keys", {"name": "余额只读", "scopes": ["read"]})
+            st_mbal, mbal = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 37, "method": "tools/call", "params": {"name": "get_ai_provider_balances", "arguments": {"refresh": False}}}, extra_headers={"Authorization": f"Bearer {ro_bal_k['raw_token']}"})
+            assert st_mbal == 200 and "¥5.20" in mbal["result"]["content"][0]["text"]
+            c.req("POST", f"/api/mcp/keys/{ro_bal_k['key']['id']}/revoke", {})
+
+            # Clean clear key endpoint restores unconfigured state
+            for p_clr in ("deepseek", "kimi", "siliconflow", "doubao"):
+                st_clr, clr_res = c.req("POST", "/api/llm/provider/clear-key", {"provider": p_clr})
+                assert st_clr == 200 and clr_res["ok"]
+            st_bal4, bal_res4 = c.req("GET", "/api/llm/balances")
+            assert st_bal4 == 200 and bal_res4["configured_count"] == 0 and bal_res4["low_count"] == 0
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+        print("[PASS] v2.9.0 AI Provider Balance Query, Token Ledger, Low-Balance Alert & MCP Tool OK")
 
         # Real isolated temporary git upstream -> downstream clone upgrade simulation
         sys.path.insert(0, ROOT)
