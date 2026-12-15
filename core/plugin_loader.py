@@ -5,12 +5,14 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import sqlite3
 from typing import Any, Callable
 
 from core.db import BASE_DIR, DB_LOCK, get_db, get_setting, set_setting
 
 MODULES_DIR = os.path.join(BASE_DIR, "modules")
+CUSTOM_ADDONS_DIR = os.path.join(BASE_DIR, "custom_addons")
 
 _CATEGORY_ORDER = {
     "效率与日常": 0,
@@ -61,19 +63,18 @@ class PluginContext:
 
 
 class PluginManager:
-    def __init__(self, modules_dir: str = MODULES_DIR):
+    def __init__(self, modules_dir: str = MODULES_DIR, custom_addons_dir: str = CUSTOM_ADDONS_DIR):
         self.modules_dir = modules_dir
+        self.custom_addons_dir = custom_addons_dir
         self.plugins: list[dict[str, Any]] = []
         self.contexts: dict[str, PluginContext] = {}
+        self.plugin_dirs: dict[str, str] = {}
 
-    def discover_and_load(self) -> list[dict[str, Any]]:
-        self.plugins.clear()
-        self.contexts.clear()
-        if not os.path.isdir(self.modules_dir):
-            return []
-
-        for entry in sorted(os.listdir(self.modules_dir)):
-            pdir = os.path.join(self.modules_dir, entry)
+    def _scan_dir(self, base_dir: str, origin_tag: str) -> None:
+        if not base_dir or not os.path.isdir(base_dir):
+            return
+        for entry in sorted(os.listdir(base_dir)):
+            pdir = os.path.join(base_dir, entry)
             manifest_path = os.path.join(pdir, "manifest.json")
             if not os.path.isdir(pdir) or not os.path.isfile(manifest_path):
                 continue
@@ -83,35 +84,45 @@ class PluginManager:
                 if manifest.get("enabled") is False:
                     continue
                 pid = str(manifest.get("id") or entry).strip()
+                existing_idx = next((i for i, p in enumerate(self.plugins) if p["id"] == pid), None)
+                is_override = origin_tag == "custom_addon" and existing_idx is not None
+                actual_origin = "addon_override" if is_override else origin_tag
+
                 ctx = PluginContext(pid, manifest)
                 backend_path = os.path.join(pdir, "backend.py")
                 if os.path.isfile(backend_path):
-                    spec = importlib.util.spec_from_file_location(f"aoc_mod_{pid}", backend_path)
+                    mod_name = f"aoc_{actual_origin}_{pid}"
+                    spec = importlib.util.spec_from_file_location(mod_name, backend_path)
                     if spec and spec.loader:
                         mod = importlib.util.module_from_spec(spec)
                         spec.loader.exec_module(mod)
                         if hasattr(mod, "register"):
                             mod.register(ctx)
                 self.contexts[pid] = ctx
+                self.plugin_dirs[pid] = pdir
                 has_panel = os.path.isfile(os.path.join(pdir, "panel.js"))
                 cat = str(manifest.get("category") or "效率与日常")
-                self.plugins.append(
-                    {
-                        "id": pid,
-                        "name": str(manifest.get("name") or pid),
-                        "icon": str(manifest.get("icon") or "🧩"),
-                        "category": cat,
-                        "category_order": _CATEGORY_ORDER.get(cat, 9),
-                        "sort_order": int(manifest.get("sort_order") or 50),
-                        "description": str(manifest.get("description") or ""),
-                        "version": str(manifest.get("version") or "1.0.0"),
-                        "default_enabled": bool(manifest.get("default_enabled", False)),
-                        "paired_agents": [str(x) for x in (manifest.get("paired_agents") or [])],
-                        "quick_example": str(manifest.get("quick_example") or ""),
-                        "has_panel": has_panel,
-                        "panel_url": f"/api/ext/{pid}/panel.js" if has_panel else "",
-                    }
-                )
+                meta = {
+                    "id": pid,
+                    "name": str(manifest.get("name") or pid),
+                    "icon": str(manifest.get("icon") or "🧩"),
+                    "category": cat,
+                    "category_order": _CATEGORY_ORDER.get(cat, 9),
+                    "sort_order": int(manifest.get("sort_order") or 50),
+                    "description": str(manifest.get("description") or ""),
+                    "version": str(manifest.get("version") or "1.0.0"),
+                    "default_enabled": bool(manifest.get("default_enabled", False)),
+                    "paired_agents": [str(x) for x in (manifest.get("paired_agents") or [])],
+                    "quick_example": str(manifest.get("quick_example") or ""),
+                    "has_panel": has_panel,
+                    "panel_url": f"/api/ext/{pid}/panel.js" if has_panel else "",
+                    "origin": actual_origin,
+                    "is_override": is_override,
+                }
+                if existing_idx is not None:
+                    self.plugins[existing_idx] = meta
+                else:
+                    self.plugins.append(meta)
             except Exception as exc:
                 self.plugins.append(
                     {
@@ -127,9 +138,19 @@ class PluginManager:
                         "paired_agents": [],
                         "quick_example": "",
                         "has_panel": False,
+                        "origin": origin_tag,
+                        "is_override": False,
                         "error": str(exc),
                     }
                 )
+
+    def discover_and_load(self) -> list[dict[str, Any]]:
+        self.plugins.clear()
+        self.contexts.clear()
+        self.plugin_dirs.clear()
+
+        self._scan_dir(self.modules_dir, "official")
+        self._scan_dir(self.custom_addons_dir, "custom_addon")
         try:
             from core import custom_builder
             custom_builder.load_custom_modules_into_manager(self)
@@ -137,6 +158,29 @@ class PluginManager:
             pass
         self.plugins.sort(key=lambda x: (x.get("category_order", 9), x.get("sort_order", 50), x["id"]))
         return self.plugins
+
+    def fork_official_to_custom_addons(self, plugin_id: str, force: bool = False) -> dict[str, Any]:
+        pid = str(plugin_id or "").strip()
+        if not pid or "/" in pid or "\\" in pid or ".." in pid:
+            return {"ok": False, "error": "非法模块 ID"}
+        src = os.path.join(self.modules_dir, pid)
+        if not os.path.isdir(src) or not os.path.isfile(os.path.join(src, "manifest.json")):
+            return {"ok": False, "error": f"未找到内置模块：{pid}"}
+        os.makedirs(self.custom_addons_dir, exist_ok=True)
+        dst = os.path.join(self.custom_addons_dir, pid)
+        if os.path.exists(dst):
+            if not force:
+                return {"ok": True, "already_exists": True, "path": dst, "message": f"custom_addons/{pid} 已存在，可直接修改"}
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+        self.discover_and_load()
+        return {
+            "ok": True,
+            "already_exists": False,
+            "plugin_id": pid,
+            "path": dst,
+            "message": f"已将 {pid} 安全复制至 custom_addons/{pid}，后续官方升级不会覆盖你的改版！",
+        }
 
     def register_custom_module_obj(self, meta: dict[str, Any], ctx: PluginContext) -> None:
         pid = str(meta["id"])
@@ -211,7 +255,8 @@ class PluginManager:
 
     def dispatch_route(self, method: str, plugin_id: str, subpath: str, query: dict, body: dict, user: dict) -> tuple[int, Any, str]:
         if subpath == "/panel.js" and method.upper() == "GET":
-            panel_file = os.path.join(self.modules_dir, plugin_id, "panel.js")
+            pdir = self.plugin_dirs.get(plugin_id) or os.path.join(self.modules_dir, plugin_id)
+            panel_file = os.path.join(pdir, "panel.js")
             if os.path.isfile(panel_file):
                 with open(panel_file, "r", encoding="utf-8") as f:
                     return 200, f.read(), "application/javascript; charset=utf-8"

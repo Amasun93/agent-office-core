@@ -13,6 +13,10 @@ data/
 *.sqlite3-shm
 llm_config.json
 
+# User-installed or forked plugins (isolated from git pull upgrades)
+custom_addons/*
+!custom_addons/README.md
+
 # OS / Editor
 .DS_Store
 Thumbs.db

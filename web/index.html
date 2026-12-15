@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgentOffice Core · 数字员工协同工作台</title>
-  <link rel="stylesheet" href="/static/tokens.css?v=2.4.0" />
-  <link rel="stylesheet" href="/static/app.css?v=2.4.0" />
+  <link rel="stylesheet" href="/static/tokens.css?v=2.5.0" />
+  <link rel="stylesheet" href="/static/app.css?v=2.5.0" />
 </head>
 <body>
   <!-- 登录屏 -->
@@ -38,7 +38,7 @@
           <div class="brand-mark">✦</div>
           <div style="min-width:0;">
             <div class="brand-title" id="sideStudioName">我的数字工作室</div>
-            <div class="brand-sub" id="sideVersionSub">数字员工办公室 v2.4.0</div>
+            <div class="brand-sub" id="sideVersionSub">数字员工办公室 v2.5.0</div>
           </div>
         </div>
 
@@ -61,7 +61,7 @@
       <div style="padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:4px;">
         <button id="openNavPrefsBtn" type="button" class="nav-btn" onclick="AOC.openNavPrefsModal()"><span class="nav-main"><span>🎛️</span><span class="nav-lbl">自定义菜单</span></span></button>
         <button id="openGuideBtn" type="button" class="nav-btn" onclick="AOC.openOnboardingWizard(1)"><span class="nav-main"><span>🧭</span><span class="nav-lbl">新手开箱向导</span></span></button>
-        <button id="openChangelogBtn" type="button" class="nav-btn" onclick="AOC.openChangelogModal()"><span class="nav-main"><span>🔖</span><span class="nav-lbl">版本 <span id="verSideTag">v2.4.0</span> · 更新说明</span></span><span id="verUnreadDot" class="ver-dot hidden"></span></button>
+        <button id="openChangelogBtn" type="button" class="nav-btn" onclick="AOC.openChangelogModal()"><span class="nav-main"><span>🔖</span><span class="nav-lbl">版本 <span id="verSideTag">v2.5.0</span> · 更新说明</span></span><span id="verUnreadDot" class="ver-dot hidden"></span></button>
         <button id="logoutBtn" type="button" class="nav-btn" style="color:var(--red);"><span class="nav-main"><span>↪</span><span class="nav-lbl">退出登录</span></span></button>
       </div>
     </aside>
@@ -440,6 +440,30 @@
             </div>
           </div>
 
+          <!-- 连接我的电脑 AI (MCP 一键配网) -->
+          <div class="bento-card" style="margin-bottom:14px;" id="mcpClientCard">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <strong style="font-size:15.5px;">🔗 连接我的电脑 AI（一键配通 MCP 零密钥协同）</strong>
+                <div class="muted" style="font-size:12.5px;margin-top:2px;">把下面这段带专属密钥的配置贴进家里或公司的 Antigravity / Cursor / Claude，本地 AI 就能直接调用工作室员工记忆与工具。</div>
+              </div>
+              <span class="badge-soft badge-blue">公网访问必须带密钥</span>
+            </div>
+            <div id="mcpClientMount" class="muted" style="font-size:12.5px;">加载配置中...</div>
+          </div>
+
+          <!-- 85/15 扩展公共能力与每日费用熔断护栏 -->
+          <details class="bento-card" style="margin-bottom:14px;" id="capHubDetails">
+            <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;list-style:none;">
+              <div>
+                <strong style="font-size:15.5px;">🧰 扩展公共能力与每日费用熔断护栏（85% 云端共享 / 15% 本地隔离）</strong>
+                <div class="muted" style="font-size:12.5px;margin-top:2px;">统一存放语音转写、AI 生图、公众号草稿箱密钥（带每日额度熔断），并清晰隔离个人账号 Cookie 与局域网硬件。</div>
+              </div>
+              <span class="btn btn-sm btn-tonal">展开配置 ▾</span>
+            </summary>
+            <div id="capHubMount" style="margin-top:14px;">加载中...</div>
+          </details>
+
           <div class="cards-grid-2">
             <div class="bento-card">
               <strong style="font-size:15px;">🏠 工作室名称与省流设置</strong>
@@ -474,12 +498,16 @@
                 <button type="submit" class="btn btn-tonal btn-sm" style="align-self:flex-start;">更新密码</button>
               </form>
               <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-                <div class="muted" style="font-size:12px;">导出当前部门、员工经验、技能与工作流快照（不含任何密钥）</div>
-                <a href="/api/backup/export?download=1" class="btn btn-sm btn-tonal" download="agent-office-backup.json">📦 导出工作台备份</a>
+                <div class="muted" style="font-size:12px;">导出当前部门、员工经验、技能、工作流与自建模块快照（不含密钥），支持换机一键导入</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <a href="/api/backup/export?download=1" class="btn btn-sm btn-tonal" download="agent-office-backup.json">📦 导出工作台备份</a>
+                  <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openImportBackupModal()">📥 导入恢复备份</button>
+                </div>
               </div>
               <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openDeployCaptainModal()">🏗️ 装修办公室（服务器与本地部署向导）</button>
-                <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.openOnboardingWizard(1)">🧭 重新打开开箱向导</button>
+                <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openDeployCaptainModal()">🏗️ 装修办公室（部署向导）</button>
+                <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openUpgradeCenterModal()">🔄 升级与插件防冲突中心</button>
+                <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.openOnboardingWizard(1)">🧭 开箱向导</button>
               </div>
             </div>
           </div>
@@ -507,7 +535,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/pixel_office.js?v=2.4.0"></script>
-  <script src="/static/app.js?v=2.4.0"></script>
+  <script src="/static/pixel_office.js?v=2.5.0"></script>
+  <script src="/static/app.js?v=2.5.0"></script>
 </body>
 </html>

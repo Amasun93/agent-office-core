@@ -1,0 +1,14 @@
+services:
+  agent-office:
+    build: .
+    container_name: agent-office-core
+    restart: unless-stopped
+    ports:
+      - "${AGENT_OFFICE_PORT:-3100}:3100"
+    volumes:
+      - ./data:/app/data
+      - ./custom_addons:/app/custom_addons
+    environment:
+      - TZ=Asia/Shanghai
+      - AGENT_OFFICE_HOST=0.0.0.0
+      - AGENT_OFFICE_PORT=3100

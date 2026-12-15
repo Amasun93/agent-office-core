@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import http.cookies
 import json
 import mimetypes
 import os
 import posixpath
+import secrets
 import subprocess
 import sys
 import threading
@@ -21,6 +23,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from core import (
+    capability_hub,
     cogmem_gherkin,
     custom_builder,
     cyber_office,
@@ -182,9 +185,10 @@ def _build_builtin_mcp_tools() -> list[dict[str, Any]]:
                 emp = hr_workforce.get_employee(conn, q)
                 if not emp:
                     return {"ok": False, "error": f"未找到数字员工: {q}"}
-                return cogmem_gherkin.reflect_and_distill(conn, emp["id"], allow_llm=True)
+                emp_id = emp["id"]
             finally:
                 conn.close()
+        return cogmem_gherkin.reflect_and_distill_with_lock(db.DB_LOCK, db.get_db, emp_id, allow_llm=True)
 
     def _t_create_ticket(args: dict[str, Any]) -> dict[str, Any]:
         with db.DB_LOCK:
@@ -358,6 +362,12 @@ def _build_builtin_mcp_tools() -> list[dict[str, Any]]:
     ]
 
 
+_LOGIN_LOCK = threading.Lock()
+_LOGIN_FAILS: dict[str, list[float]] = {}
+_LOGIN_WINDOW_SEC = 300.0
+_LOGIN_MAX_FAILS = 5
+
+
 class AgentOfficeHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -449,6 +459,43 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
     def _is_https_request(self) -> bool:
         xfp = str(self.headers.get("X-Forwarded-Proto") or "").lower()
         return xfp == "https"
+
+    def _client_ip(self) -> str:
+        xff = str(self.headers.get("X-Forwarded-For") or "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+        return str((self.client_address or ("127.0.0.1", 0))[0])
+
+    def _is_loopback_request(self) -> bool:
+        if self.headers.get("X-Forwarded-For"):
+            return False
+        ip = str((self.client_address or ("", 0))[0])
+        return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _build_mcp_client_info(self, conn) -> dict[str, Any]:
+        host = str(self.headers.get("Host") or "127.0.0.1:3100").strip()
+        scheme = "https" if self._is_https_request() else "http"
+        mcp_url = f"{scheme}://{host}/mcp"
+        mcp_token = db.get_setting(conn, "mcp_token", "")
+        allow_local = db.get_setting(conn, "mcp_allow_local_notoken", "1") == "1"
+        cfg_obj = {
+            "mcpServers": {
+                "agent-office-core": {
+                    "serverUrl": mcp_url,
+                    "headers": {
+                        "Authorization": f"Bearer {mcp_token}",
+                    },
+                }
+            }
+        }
+        return {
+            "ok": True,
+            "mcp_url": mcp_url,
+            "mcp_token": mcp_token,
+            "allow_local_notoken": allow_local,
+            "config_json": json.dumps(cfg_obj, ensure_ascii=False, indent=2),
+            "doctor_cmd": f"python scripts/doctor.py --url {scheme}://{host} --mcp-token {mcp_token}",
+        }
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -568,6 +615,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     "office": office,
                     "pending_approvals": pending_approvals,
                     "onboarding_progress": onboarding_progress,
+                    "public_default_pwd_risk": bool(user.get("must_change_pwd") and not self._is_loopback_request()),
                 },
             )
 
@@ -606,6 +654,25 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
 
         if path == "/api/deploy-captain/info":
             return self._send_json(200, studio_os.get_deploy_captain_info(self.headers.get("Host") or ""))
+
+        if path == "/api/mcp/client-config":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, self._build_mcp_client_info(conn))
+                finally:
+                    conn.close()
+
+        if path == "/api/capabilities/config":
+            return self._send_json(200, capability_hub.get_public_capabilities_config(include_usage=True))
+
+        if path == "/api/upgrade/status":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, studio_os.get_upgrade_and_addon_status(conn, PLUGIN_MANAGER))
+                finally:
+                    conn.close()
 
         if path == "/api/wishes":
             with db.DB_LOCK:
@@ -788,11 +855,49 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         body = self._read_json_body()
 
-        # Standard JSON-RPC 2.0 MCP Server (supports local/trusted calls or Bearer token)
+        # Standard JSON-RPC 2.0 MCP Server (remote access strictly requires Bearer mcp_token)
         if path == "/mcp":
+            auth_hdr = str(self.headers.get("Authorization") or "").strip()
+            tok = ""
+            if auth_hdr.lower().startswith("bearer "):
+                tok = auth_hdr[7:].strip()
+            elif self.headers.get("X-MCP-Token"):
+                tok = str(self.headers.get("X-MCP-Token") or "").strip()
+            elif (query.get("token") or [""])[0]:
+                tok = str((query.get("token") or [""])[0]).strip()
+
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    expected_tok = db.get_setting(conn, "mcp_token", "")
+                    allow_local = db.get_setting(conn, "mcp_allow_local_notoken", "1") == "1"
+                finally:
+                    conn.close()
+
+            req_id = body.get("id")
+            if tok:
+                if not expected_tok or not hmac.compare_digest(tok, expected_tok):
+                    return self._send_json(
+                        401,
+                        {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": "Invalid MCP Bearer token"}},
+                    )
+            else:
+                if not (self._is_loopback_request() and allow_local):
+                    return self._send_json(
+                        401,
+                        {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": "MCP Bearer token required for remote access"}},
+                    )
             return self._handle_mcp(body)
 
         if path == "/api/auth/login":
+            cip = self._client_ip()
+            now_ts = time.time()
+            with _LOGIN_LOCK:
+                recent = [t for t in _LOGIN_FAILS.get(cip, []) if now_ts - t < _LOGIN_WINDOW_SEC]
+                _LOGIN_FAILS[cip] = recent
+                if len(recent) >= _LOGIN_MAX_FAILS:
+                    return self._send_json(429, {"ok": False, "error": "尝试次数过多，请 5 分钟后再试"})
+
             uname = str(body.get("username") or "").strip()
             pwd = str(body.get("password") or "")
             with db.DB_LOCK:
@@ -800,10 +905,14 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 try:
                     user = db.authenticate_user(conn, uname, pwd)
                     if not user:
+                        with _LOGIN_LOCK:
+                            _LOGIN_FAILS.setdefault(cip, []).append(now_ts)
                         return self._send_json(401, {"ok": False, "error": "账号或密码错误"})
                     token = db.create_session(conn, user["id"], user["username"])
                 finally:
                     conn.close()
+            with _LOGIN_LOCK:
+                _LOGIN_FAILS.pop(cip, None)
             secure_attr = "; Secure" if self._is_https_request() else ""
             cookie_val = f"aoc_session={token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax{secure_attr}"
             return self._send_json(200, {"ok": True, "user": user}, extra_headers=[("Set-Cookie", cookie_val)])
@@ -1373,11 +1482,54 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             res = cyber_office.trigger_lounge_dialogue()
             return self._send_json(200 if res.get("ok") else 400, res)
 
+        if path == "/api/mcp/rotate-token":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    if body.get("allow_local_notoken") is not None:
+                        db.set_setting(conn, "mcp_allow_local_notoken", "1" if body.get("allow_local_notoken") else "0")
+                    if body.get("rotate", True):
+                        db.set_setting(conn, "mcp_token", "aoc_" + secrets.token_hex(16))
+                    conn.commit()
+                    return self._send_json(200, self._build_mcp_client_info(conn))
+                finally:
+                    conn.close()
+
+        if path == "/api/backup/import":
+            snap = body.get("backup") if isinstance(body.get("backup"), dict) else body
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = studio_os.import_studio_backup(conn, PLUGIN_MANAGER, snap, actor_username=user["username"])
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/capabilities/config":
+            return self._send_json(200, capability_hub.save_capabilities_config(body))
+
+        if path == "/api/capabilities/reset-daily":
+            return self._send_json(200, capability_hub.reset_daily_usage())
+
+        if path == "/api/addons/fork":
+            pid = str(body.get("plugin_id") or "").strip()
+            res = PLUGIN_MANAGER.fork_official_to_custom_addons(pid, force=bool(body.get("force")))
+            if res.get("ok"):
+                with db.DB_LOCK:
+                    conn = db.get_db()
+                    try:
+                        res["plugins"] = PLUGIN_MANAGER.list_plugins(conn)
+                        res["upgrade_status"] = studio_os.get_upgrade_and_addon_status(conn, PLUGIN_MANAGER)
+                    finally:
+                        conn.close()
+            return self._send_json(200 if res.get("ok") else 400, res)
+
         return self._send_json(404, {"ok": False, "error": f"Unknown POST endpoint: {path}"})
 
     def do_PUT(self) -> None:
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
+        query = parse_qs(parsed.query)
         body = self._read_json_body()
         if path == "/api/hooks/schedule":
             from modules.schedule_todos import backend as sched_mod
@@ -1404,7 +1556,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
         method = str(rpc.get("method") or "").strip()
         params = rpc.get("params") or {}
 
-        all_tools = _build_builtin_mcp_tools() + PLUGIN_MANAGER.collect_mcp_tools()
+        all_tools = _build_builtin_mcp_tools() + capability_hub.build_capability_mcp_tools() + PLUGIN_MANAGER.collect_mcp_tools()
         tool_map = {t["name"]: t for t in all_tools}
 
         if method == "initialize":
@@ -1415,7 +1567,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     "id": req_id,
                     "result": {
                         "protocolVersion": "2024-11-05",
-                        "serverInfo": {"name": "agent-office-core", "version": "1.0.0"},
+                        "serverInfo": {"name": "agent-office-core", "version": studio_os.APP_VERSION},
                         "capabilities": {"tools": {}},
                     },
                 },

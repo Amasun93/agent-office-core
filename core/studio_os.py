@@ -13,9 +13,21 @@ from typing import Any
 
 from core.db import BASE_DIR, now_str
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 
 BUILTIN_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v2.5.0",
+        "title": "正式开源交付版：安全护栏、一键搬家与插件防冲突升级",
+        "date": "2026-12-15",
+        "author": "系统内置",
+        "items": [
+            {"tag": "安全", "tone": "blue", "text": "为公网 /mcp 接口加上 Bearer Token 鉴权与登录防爆破限流，修复一处 MCP 后台锁等待并提示公网默认密码风险"},
+            {"tag": "架构", "tone": "green", "text": "上线 custom_addons/ 免冲突扩展层 + scripts/upgrade.sh 一键备份升级 + 📥 导入恢复工作台快照，升级底盘绝不覆盖自写插件"},
+            {"tag": "协同", "tone": "purple", "text": "新增「🔗 连接我的电脑 AI」一键配网卡片、85/15 公共扩展能力密钥仓（语音/生图/公众号仅存草稿锁）与每日费用熔断护栏"},
+            {"tag": "交付", "tone": "blue", "text": "补齐 Docker 一键启动、Caddy 自动 HTTPS、GitHub Actions 测试绿标与 README 真机预览图库"},
+        ],
+    },
     {
         "version": "v2.4.0",
         "title": "拖拽菜单、阿秘月历日程与自由搭建工作室",
@@ -430,7 +442,7 @@ def global_search(conn: sqlite3.Connection, plugin_manager: Any, query: str) -> 
 
 def export_studio_backup(conn: sqlite3.Connection) -> dict[str, Any]:
     """Export safe workbench snapshot excluding secrets, API keys, passwords, and tokens."""
-    from core import cogmem_gherkin, hr_workforce, org_capabilities
+    from core import cogmem_gherkin, custom_builder, hr_workforce, org_capabilities
 
     settings = {}
     for k, v in conn.execute("SELECT key, value FROM sys_settings").fetchall():
@@ -457,15 +469,336 @@ def export_studio_backup(conn: sqlite3.Connection) -> dict[str, Any]:
             "skills": skills,
         })
 
+    custom_suites = custom_builder.list_custom_suites(conn)
+    custom_mods = custom_builder.list_custom_modules(conn)
+    for cm in custom_mods:
+        rows = conn.execute("SELECT * FROM custom_module_items WHERE module_id = ?", (cm["id"],)).fetchall()
+        cm["items"] = [dict(r) for r in rows]
+
     return {
-        "schema": "agent-office-studio-backup-v2.2",
+        "schema": "agent-office-studio-backup-v2.5",
         "exported_at": now_str(),
         "app_version": f"v{APP_VERSION}",
         "settings": settings,
         "employees": exported_emps,
         "workflows": org_capabilities.list_workflows(conn),
+        "custom_suites": custom_suites,
+        "custom_modules": custom_mods,
         "changelog": list_changelog(conn, limit=50)["entries"],
         "wishes": list_wishes(conn),
+    }
+
+
+def import_studio_backup(
+    conn: sqlite3.Connection,
+    plugin_manager: Any,
+    backup_data: dict[str, Any],
+    *,
+    mode: str = "merge",
+    actor_username: str = "admin",
+) -> dict[str, Any]:
+    """Restore studio settings, staff, plain memories, skills, workflows & custom suites/modules from exported JSON."""
+    from core import cogmem_gherkin, custom_builder, db as db_mod, hr_workforce, org_capabilities
+
+    if not isinstance(backup_data, dict) or ("employees" not in backup_data and "settings" not in backup_data):
+        return {"ok": False, "error": "备份文件格式不正确，请上传从工作台导出的 agent-office-backup.json"}
+
+    custom_builder.init_custom_builder_schema(conn)
+    org_capabilities.init_capabilities_schema(conn)
+
+    # 1. Safe settings (strictly reject secrets)
+    in_settings = backup_data.get("settings") if isinstance(backup_data.get("settings"), dict) else {}
+    for sk, sv in in_settings.items():
+        skey = str(sk)
+        if any(bad in skey.lower() for bad in ("token", "secret", "key", "password", "pwd")):
+            continue
+        if skey in ("studio_name", "lounge_mode", "onboarding_completed", "onboarding_checklist_dismissed"):
+            db_mod.set_setting(conn, skey, str(sv))
+
+    # 2. Employees + memories + skills
+    catalog_keys = {t["template_key"] for t in hr_workforce.load_market_catalog()}
+    existing_by_alias = {e["alias"]: e for e in hr_workforce.list_employees(conn, include_archived=True)}
+    restored_emps = 0
+    restored_mems = 0
+    restored_skills = 0
+
+    for emp_in in backup_data.get("employees") or []:
+        if not isinstance(emp_in, dict) or not emp_in.get("alias"):
+            continue
+        alias = str(emp_in["alias"]).strip()
+        target_emp = existing_by_alias.get(alias)
+        if not target_emp:
+            tkey = str(emp_in.get("template_key") or "").strip()
+            if tkey and tkey in catalog_keys:
+                res = hr_workforce.onboard_from_market(conn, tkey, actor_username=actor_username)
+                target_emp = res.get("employee") if res.get("ok") else None
+            if not target_emp:
+                res = hr_workforce.recruit_custom_employee(
+                    conn,
+                    {
+                        "alias": alias,
+                        "real_name": emp_in.get("real_name") or alias,
+                        "title": emp_in.get("title") or "专职顾问",
+                        "department": emp_in.get("department_name") or "综合业务部",
+                        "goal": emp_in.get("duties") or "协助工作室推进日常事务",
+                        "red_lines": emp_in.get("red_lines") or "涉及对外承诺与付款需主理人确认",
+                    },
+                    actor_username=actor_username,
+                    use_llm_polish=False,
+                )
+                target_emp = res.get("employee") if res.get("ok") else None
+            if target_emp:
+                existing_by_alias[alias] = target_emp
+                restored_emps += 1
+
+        if not target_emp:
+            continue
+
+        aid = target_emp["id"]
+        cur_mem_titles = {m["title"] for m in cogmem_gherkin.list_memories(conn, aid, include_inactive=True)}
+        for m in emp_in.get("memories") or []:
+            if not isinstance(m, dict) or not m.get("title"):
+                continue
+            mtitle = str(m["title"]).strip()
+            if mtitle in cur_mem_titles:
+                continue
+            scene = str(m.get("plain_scene") or "").strip()
+            rule = str(m.get("plain_rule") or "").strip()
+            content = f"遇到「{scene}」时：{rule}" if (scene and rule) else (rule or scene or mtitle)
+            cogmem_gherkin.upsert_memory(
+                conn,
+                agent_id=aid,
+                title=mtitle[:60],
+                content=content,
+                tier="procedure",
+                origin="preset",
+                force_direct=True,
+            )
+            cur_mem_titles.add(mtitle)
+            restored_mems += 1
+
+        cur_sk_names = {s["name"] for s in org_capabilities.list_employee_skills(conn, aid)}
+        for sk in emp_in.get("skills") or []:
+            if not isinstance(sk, dict) or not sk.get("name"):
+                continue
+            sname = str(sk["name"]).strip()
+            if sname in cur_sk_names:
+                continue
+            conn.execute(
+                """
+                INSERT INTO emp_skills(id, agent_id, name, icon, summary, instruction, paired_module, origin, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'restored', ?, ?)
+                """,
+                (
+                    "sk_" + secrets.token_hex(5),
+                    aid,
+                    sname[:40],
+                    str(sk.get("icon") or "🛠️")[:4],
+                    str(sk.get("summary") or "")[:140],
+                    str(sk.get("instruction") or "")[:450],
+                    str(sk.get("paired_module") or ""),
+                    1 if sk.get("enabled", True) else 0,
+                    now_str(),
+                ),
+            )
+            cur_sk_names.add(sname)
+            restored_skills += 1
+
+    # 3. Custom Suites & Custom Modules (+ records)
+    restored_suites = 0
+    for cs in backup_data.get("custom_suites") or []:
+        if not isinstance(cs, dict) or not cs.get("id"):
+            continue
+        cur_row = conn.execute("SELECT 1 FROM custom_department_suites WHERE id = ?", (cs["id"],)).fetchone()
+        if not cur_row:
+            conn.execute(
+                """
+                INSERT INTO custom_department_suites(
+                    id, name, icon, tagline, employee_aliases_json, module_ids_json, workflow_ids_json, sort_order, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(cs["id"]),
+                    str(cs.get("name") or "自定义办公室"),
+                    str(cs.get("icon") or "🏢"),
+                    str(cs.get("tagline") or ""),
+                    json.dumps(cs.get("employee_aliases") or [], ensure_ascii=False),
+                    json.dumps(cs.get("module_ids") or [], ensure_ascii=False),
+                    json.dumps(cs.get("workflow_ids") or [], ensure_ascii=False),
+                    int(cs.get("sort_order") or 60),
+                    str(cs.get("created_at") or now_str()),
+                ),
+            )
+            restored_suites += 1
+
+    restored_mods = 0
+    for cm in backup_data.get("custom_modules") or []:
+        if not isinstance(cm, dict) or not cm.get("id"):
+            continue
+        cur_m = conn.execute("SELECT 1 FROM custom_modules WHERE id = ?", (cm["id"],)).fetchone()
+        if not cur_m:
+            conn.execute(
+                """
+                INSERT INTO custom_modules(
+                    id, name, icon, category, suite_id, description, paired_agents_json, template_type, schema_json, external_url, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(cm["id"]),
+                    str(cm.get("name") or "自定义模块"),
+                    str(cm.get("icon") or "🧩"),
+                    str(cm.get("category") or "自定义办公"),
+                    str(cm.get("suite_id") or "suite_hq"),
+                    str(cm.get("description") or ""),
+                    json.dumps(cm.get("paired_agents") or [], ensure_ascii=False),
+                    str(cm.get("template_type") or "table"),
+                    json.dumps(cm.get("fields") or [], ensure_ascii=False),
+                    str(cm.get("external_url") or ""),
+                    str(cm.get("created_at") or now_str()),
+                ),
+            )
+            restored_mods += 1
+        for it in cm.get("items") or []:
+            if not isinstance(it, dict) or not it.get("id"):
+                continue
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO custom_module_items(
+                    id, module_id, title, status, priority, owner_alias, fields_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(it["id"]),
+                    str(cm["id"]),
+                    str(it.get("title") or "事项"),
+                    str(it.get("status") or "todo"),
+                    str(it.get("priority") or "normal"),
+                    str(it.get("owner_alias") or ""),
+                    str(it.get("fields_json") or "{}"),
+                    str(it.get("created_at") or now_str()),
+                    str(it.get("updated_at") or now_str()),
+                ),
+            )
+
+    # 4. Custom Workflows
+    for wf in backup_data.get("workflows") or []:
+        if not isinstance(wf, dict) or not wf.get("id"):
+            continue
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO org_workflows(
+                id, suite_id, name, icon, summary, trigger_hint, steps_json, enabled, version, run_count, updated_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(wf["id"]),
+                str(wf.get("suite_id") or "suite_hq"),
+                str(wf.get("name") or "导入流程"),
+                str(wf.get("icon") or "🔀"),
+                str(wf.get("summary") or ""),
+                str(wf.get("trigger_hint") or ""),
+                json.dumps(wf.get("steps") or [], ensure_ascii=False),
+                1 if wf.get("enabled", True) else 0,
+                int(wf.get("version") or 1),
+                int(wf.get("run_count") or 0),
+                "backup_import",
+                now_str(),
+                now_str(),
+            ),
+        )
+    conn.commit()
+
+    # Reload dynamic plugins & restore enabled module/suite layout
+    if plugin_manager:
+        custom_builder.load_custom_modules_into_manager(plugin_manager)
+    if in_settings.get("enabled_plugins_json"):
+        try:
+            en_list = json.loads(in_settings["enabled_plugins_json"])
+            if isinstance(en_list, list) and plugin_manager:
+                for pid in en_list:
+                    plugin_manager.set_plugin_enabled(conn, str(pid), True)
+        except Exception:
+            pass
+    if in_settings.get("opened_offices_json"):
+        try:
+            op_list = json.loads(in_settings["opened_offices_json"])
+            if isinstance(op_list, list):
+                cur_op = org_capabilities.get_opened_suite_ids(conn)
+                for sid in op_list:
+                    if str(sid) not in cur_op:
+                        cur_op.append(str(sid))
+                org_capabilities.set_opened_suite_ids(conn, cur_op)
+        except Exception:
+            pass
+
+    log_changelog_entry(
+        conn,
+        title="从备份快照恢复工作室配置",
+        items=[{
+            "tag": "搬家",
+            "tone": "green",
+            "text": f"恢复新员工 {restored_emps} 位、经验 {restored_mems} 条、技能 {restored_skills} 项、自建办公室 {restored_suites} 间、自建模块 {restored_mods} 个",
+        }],
+        author="工作室备份恢复",
+    )
+    return {
+        "ok": True,
+        "restored_employees": restored_emps,
+        "restored_memories": restored_mems,
+        "restored_skills": restored_skills,
+        "restored_custom_suites": restored_suites,
+        "restored_custom_modules": restored_mods,
+        "office_tree": org_capabilities.build_sidebar_office_tree(conn, plugin_manager),
+    }
+
+
+def get_upgrade_and_addon_status(conn: sqlite3.Connection, plugin_manager: Any) -> dict[str, Any]:
+    import subprocess
+    git_clean = True
+    is_git_repo = False
+    local_sha = ""
+    modified_files: list[str] = []
+    try:
+        r0 = subprocess.run(["git", "-C", BASE_DIR, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=4)
+        if r0.returncode == 0:
+            is_git_repo = True
+            local_sha = (r0.stdout or "").strip()
+            r1 = subprocess.run(["git", "-C", BASE_DIR, "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, timeout=4)
+            if r1.returncode == 0 and (r1.stdout or "").strip():
+                git_clean = False
+                modified_files = [ln[3:].strip() for ln in r1.stdout.splitlines() if len(ln) > 3]
+    except Exception:
+        pass
+
+    all_plugs = plugin_manager.list_plugins(conn) if plugin_manager else []
+    official_mods = [{"id": p["id"], "name": p["name"], "icon": p["icon"], "origin": p.get("origin", "official")} for p in all_plugs if not p.get("is_custom") and p.get("origin") == "official"]
+    overridden_mods = [{"id": p["id"], "name": p["name"], "icon": p["icon"], "origin": "addon_override"} for p in all_plugs if p.get("is_override")]
+    addon_mods = [{"id": p["id"], "name": p["name"], "icon": p["icon"], "origin": "custom_addon"} for p in all_plugs if p.get("origin") == "custom_addon"]
+    zero_code_mods = [{"id": p["id"], "name": p["name"], "icon": p["icon"], "origin": "zero_code"} for p in all_plugs if p.get("is_custom")]
+
+    ai_merge_prompt = (
+        "请阅读本项目的 README.md 和 AGENTS.md，帮我把工作台无损升级到 GitHub 最新版本（保留我的自定义修改与数据库）：\n"
+        f"- 当前本地改动的内置文件：{'、'.join(modified_files) if modified_files else '无'}\n"
+        "请执行：\n"
+        "1. 运行 `python scripts/upgrade.py --backup-only` 热备份 SQLite 数据库；\n"
+        "2. 如我修改了内置插件源码，用 `python scripts/fork_plugin.py <模块id>` 移入免冲突的 custom_addons/ 目录；\n"
+        "3. `git fetch origin main` 并合并升级（保留我的自定义改动），最后运行 `python tests/verify_core.py` 和 `python scripts/doctor.py` 验收。"
+    )
+
+    return {
+        "ok": True,
+        "app_version": f"v{APP_VERSION}",
+        "is_git_repo": is_git_repo,
+        "local_sha": local_sha,
+        "tracked_clean": git_clean,
+        "modified_tracked_files": modified_files,
+        "official_modules": official_mods,
+        "overridden_modules": overridden_mods,
+        "custom_addon_modules": addon_mods,
+        "zero_code_modules": zero_code_mods,
+        "upgrade_cmd": "bash scripts/upgrade.sh",
+        "fork_cmd_example": "python scripts/fork_plugin.py schedule_todos",
+        "ai_merge_prompt": ai_merge_prompt,
     }
 
 

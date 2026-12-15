@@ -1,0 +1,28 @@
+name: AgentOffice Core CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Check Python & JS syntax
+        run: |
+          python -m py_compile server.py core/*.py modules/*/*.py scripts/*.py tests/verify_core.py
+          node --check web/static/app.js
+          node --check modules/schedule_todos/panel.js
+      - name: Run Clean-Room & Full Integration Suite
+        run: |
+          python tests/verify_core.py
+          python scripts/doctor.py --only-local --json

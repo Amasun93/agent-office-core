@@ -38,9 +38,11 @@ class Client:
         self.cj = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cj))
 
-    def req(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+    def req(self, method: str, path: str, body: dict | None = None, extra_headers: dict | None = None) -> tuple[int, dict]:
         data = None
         headers = {}
+        if extra_headers:
+            headers.update(extra_headers)
         if body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
@@ -379,9 +381,9 @@ def main() -> None:
         assert st == 200 and bkp["ok"] and "mcp_token" not in json.dumps(bkp) and "password_hash" not in json.dumps(bkp)
         print("[PASS] DSM Studio OS (Dual Changelog, Wish Workshop, Ctrl+K Search, Safe Backup) OK")
 
-        # v2.4.0 Checks: Schedule Secretary + ICS + Hook, Custom Suites/Modules, Reorder & Deploy Captain
+        # v2.4.0 / v2.5.0 Checks: Schedule Secretary + ICS + Hook, Custom Suites/Modules, Reorder & Deploy Captain
         st, hlth = c.req("GET", "/api/health")
-        assert st == 200 and hlth["version"] == "2.4.0", f"Expected v2.4.0, got {hlth}"
+        assert st == 200 and hlth["version"] == "2.5.0", f"Expected v2.5.0, got {hlth}"
 
         st, sc1 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "周五下午2点安排车贴打样测试"})
         assert st == 200 and sc1["ok"] and "[📋 阿秘（秦秘）日程秘书]" in sc1["reply"]
@@ -424,6 +426,87 @@ def main() -> None:
         st, dc = c.req("GET", "/api/deploy-captain/info")
         assert st == 200 and dc["ok"] and "办公室装修队队长" in dc["prompt_captain"]
         print("[PASS] Custom Suites/Modules (Zero-Code Kanban), Office Drag-Reorder & Deploy Captain Info OK")
+
+        # v2.5.0 Security, Backup Import, Capability Hub, Overlay Fork & Doctor Checks
+        st, mcp_cfg = c.req("GET", "/api/mcp/client-config")
+        assert st == 200 and mcp_cfg["ok"] and mcp_cfg["mcp_token"].startswith("aoc_")
+        mcp_tok = mcp_cfg["mcp_token"]
+
+        # Remote /mcp without token or with wrong token -> 401; valid Bearer -> 200
+        st_no, _ = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {}}, extra_headers={"X-Forwarded-For": "203.0.113.9"})
+        st_bad, _ = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 11, "method": "tools/list", "params": {}}, extra_headers={"X-Forwarded-For": "203.0.113.9", "Authorization": "Bearer wrong_tok"})
+        st_ok, mcp_r = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 12, "method": "tools/list", "params": {}}, extra_headers={"X-Forwarded-For": "203.0.113.9", "Authorization": f"Bearer {mcp_tok}"})
+        assert st_no == 401 and st_bad == 401 and st_ok == 200
+        r_tools = [t["name"] for t in mcp_r["result"]["tools"]]
+        assert "get_workstation_blueprint" in r_tools and "cloud_wechat_push_draft" in r_tools
+        st_rot, mcp_cfg2 = c.req("POST", "/api/mcp/rotate-token", {"rotate": True})
+        assert st_rot == 200 and mcp_cfg2["mcp_token"] != mcp_tok
+        mcp_tok = mcp_cfg2["mcp_token"]
+        print("[PASS] Remote /mcp Bearer Token Auth, Client Config & Token Rotation OK")
+
+        # IP login rate limit (5 bad attempts -> 429 on 6th)
+        anon = Client(BASE_URL)
+        for _ in range(5):
+            st_l, _ = anon.req("POST", "/api/auth/login", {"username": "admin", "password": "wrong"}, extra_headers={"X-Forwarded-For": "198.51.100.77"})
+            assert st_l == 401
+        st_lim, _ = anon.req("POST", "/api/auth/login", {"username": "admin", "password": "wrong"}, extra_headers={"X-Forwarded-For": "198.51.100.77"})
+        assert st_lim == 429, f"Expected 429 rate limit, got {st_lim}"
+        print("[PASS] Public Login IP Rate Limiting (429) OK")
+
+        # Backup Export -> Import Round-Trip
+        snap_copy = dict(bkp["backup"])
+        snap_copy["employees"] = list(snap_copy["employees"]) + [{
+            "alias": "阿备",
+            "real_name": "宋备",
+            "title": "迁移测试专员",
+            "department_name": "综合部",
+            "duties": "测试备份导入合并",
+            "red_lines": "不越权",
+            "memories": [{"title": "导入记忆校验", "plain_scene": "从旧机器导入快照", "plain_rule": "确认导入记忆完好保留"}],
+            "skills": [{"name": "快照校验技能", "icon": "✅", "summary": "校验备份合并"}],
+        }]
+        st_imp, imp_res = c.req("POST", "/api/backup/import", {"backup": snap_copy})
+        assert st_imp == 200 and imp_res["ok"] and imp_res["restored_employees"] >= 1 and imp_res["restored_memories"] >= 1
+        print("[PASS] Backup Export -> Import Merge Restoration OK")
+
+        # 85/15 Capability Hub & Circuit Breaker
+        st_cap, cap_cfg = c.req("GET", "/api/capabilities/config")
+        assert st_cap == 200 and cap_cfg["capabilities"]["wechat_draft"]["draft_only_physical_lock"] is True
+        st_save_cap, _ = c.req("POST", "/api/capabilities/config", {"guardrails": {"daily_budget_rmb": 0.1, "daily_max_calls": 1, "circuit_breaker_enabled": True}})
+        assert st_save_cap == 200
+        # Verify quota check trips deterministically against tmp_data
+        cb_res = subprocess.run(
+            [sys.executable, "-c", "import os,sys; sys.path.insert(0, os.getcwd()); from core import capability_hub; print(capability_hub.check_and_consume_quota('image_gen', 0.25)[0])"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert cb_res.stdout.strip() == "False", f"Circuit breaker did not trip: {cb_res.stdout}"
+        print("[PASS] 85/15 Capability Vault, Draft-Only Physical Lock & Daily Circuit Breaker OK")
+
+        # Dual-Layer custom_addons/ Fork & Upgrade Status (cleanup in finally)
+        fork_dir = os.path.join(ROOT, "custom_addons", "project_board")
+        try:
+            st_fk, fk_res = c.req("POST", "/api/addons/fork", {"plugin_id": "project_board"})
+            assert st_fk == 200 and fk_res["ok"] and os.path.isdir(fork_dir)
+            st_upg, upg_res = c.req("GET", "/api/upgrade/status")
+            assert st_upg == 200 and any(x["id"] == "project_board" for x in upg_res["overridden_modules"])
+            print("[PASS] Dual-Layer custom_addons/ Fork & Override Priority + Upgrade Status OK")
+        finally:
+            shutil.rmtree(fork_dir, ignore_errors=True)
+
+        # CLI doctor.py & upgrade.py --status
+        doc_res = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "scripts", "doctor.py"), "--url", BASE_URL, "--mcp-token", mcp_tok, "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(doc_res.stdout)["ok"] is True
+        print("[PASS] scripts/doctor.py Live Check OK")
 
         print("\nALL INTEGRATION CHECKS PASSED!")
     except Exception:

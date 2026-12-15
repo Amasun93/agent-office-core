@@ -1,13 +1,15 @@
 # 5 分钟开发业务扩展模块指南 (`PLUGIN_DEV_GUIDE.md`)
 
-AgentOffice Core 采用 **「微内核 (`core/`) + 零侵入插件 (`modules/`)」** 架构。你可以复制内置插件 `modules/schedule_todos/` 快速开发自己的垂直业务模块（例如：车改配件 SKU 库、生产排单台账、课程学生管理等）。
+AgentOffice Core 采用 **「微内核 (`core/`) + 官方模块 (`modules/`) + 用户免冲突覆盖层 (`custom_addons/`)」** 三层架构。你可以用以下方式零冲突扩展：
+- **加新功能模块**：请放在 **`custom_addons/<你的模块id>/`** 下（不要放进 `modules/`）；
+- **二开内置模块（如日程/记账）**：先执行 `python scripts/fork_plugin.py <模块id>` 把官方模块复制到 `custom_addons/` 再修改。系统会自动优先加载 `custom_addons/`，以后执行 `bash scripts/upgrade.sh` 升级仓库**永远不会覆盖你的改动**。
 
 > **交互风格铁律（阿设把关）**：所有给普通人用的业务插件，**顶部优先放一个单行对话框**（用一句话就能录入或查询），不要一上来堆砌 6~8 个必填输入框；卡片保持足够留白和大白话提示。
 
 ## 1. 插件目录规范
 
 ```text
-modules/
+custom_addons/   # 强烈推荐：Git 忽略、优先加载、升级不覆盖
 └── my_module/
     ├── manifest.json   # 插件元信息（必填）
     ├── backend.py      # SQLite 建表、REST 接口与一句话 /quick 解析（可选）

@@ -25,9 +25,11 @@
 ## 1. 工程结构与开发规范
 
 - **技术栈与零依赖红线**：Python 3.10+ 标准库 HTTP/SQLite 后端 + 原生 ES5/ES6 前端 (`web/static/app.js`)。核心功能严禁强绑必须外部 `pip install` 的重依赖，确保在任意轻量云主机、Mac mini 或内网机器上一分钟拉起。
-- **隔离数据区**：用户数据库、上传凭证与本地记忆均在 `data/` 下，已加入 `.gitignore`，严禁提交进 Git。
-- **插件化业务模块**：所有扩展工作模块位于 `modules/<plugin_id>/`，包含 `manifest.json`、`backend.py`、`panel.js`；或由用户在工作台内零代码新建并持久化至 SQLite `custom_modules` 表。
+- **隔离数据区与免冲突扩展层**：
+  - 用户数据库、上传凭证与本地记忆均在 `data/` 下，已加入 `.gitignore`，严禁提交进 Git。
+  - **插件三层防冲突铁律**：面向用户自建的插件代码一律放进 **`custom_addons/`**（已被 `.gitignore` 保护，加载优先级高于 `modules/`）；若要修改内置插件，先运行 `python scripts/fork_plugin.py <plugin_id>` 复制到 `custom_addons/` 后再改，避免后续拉取上游更新产生冲突。
+- **平滑升级协同**：收到用户要求升级时，先执行 `python scripts/upgrade.py --status` 检测内核是否干净；若纯净可直接 `bash scripts/upgrade.sh`，若有内核二开改动则自动先热备份数据库再做三方安全合并。
 - **版本说明与自进化维护**：工作台内「🔖 版本说明」面板已设为只读（无手动输入框）。凡由 AI 为用户新增模块、改造界面、增加员工或调整流程，应在完成后顺手调用工作台 MCP 工具 `log_studio_changelog` 或 `POST /api/changelog` 记入版本进化日志。
 - **本地验收门禁**：每次修改后端或前端代码后，必须运行：
   1. Python 语法检查（`py_compile`）与前端脚本语法检查（`node --check`）；
-  2. 全量端到端集成测试：`python tests/verify_core.py`（须见 `ALL INTEGRATION CHECKS PASSED!`）。
+  2. 全量端到端集成测试：`python tests/verify_core.py`（须见 `ALL INTEGRATION CHECKS PASSED!`）与 `python scripts/doctor.py --only-local`。

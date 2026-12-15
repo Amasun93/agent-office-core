@@ -271,8 +271,9 @@
       state.departments = boot.departments || [];
       state.officeTree = boot.office_tree || [];
       state.workflows = boot.workflows || [];
-      state.appVersion = boot.app_version || 'v2.4.0';
+      state.appVersion = boot.app_version || 'v2.5.0';
       state.latestVersion = boot.latest_version || state.appVersion;
+      state.publicDefaultPwdRisk = !!boot.public_default_pwd_risk;
       state.officeSnap = boot.office || null;
       state.onboardingProgress = boot.onboarding_progress || null;
       const guideDone = state.settings.onboarding_completed === '1' || (state.onboardingProgress && state.onboardingProgress.done_count >= 4);
@@ -319,6 +320,8 @@
       updateCompactWarnBar();
       renderLlmSettings();
     }
+    loadClientMcpConfig();
+    loadCapabilityHubConfig();
   }
 
   function _getOpenOfficeGroups() {
@@ -433,6 +436,8 @@
       renderPluginMarket();
     } else if (tab === 'settings') {
       populateSysSettings();
+      loadClientMcpConfig();
+      loadCapabilityHubConfig();
     } else if (tab === 'plugin' && pluginId) {
       await mountPlugin(pluginId);
     }
@@ -2879,13 +2884,268 @@
     const needLlm = state.llmConfig && !state.llmConfig.any_configured;
     if (!needPwd && !needLlm) {
       bar.classList.add('hidden');
+      bar.style.borderColor = '';
       return;
     }
+    if (state.publicDefaultPwdRisk && needPwd) {
+      txt.textContent = '⚠️ 安全紧急提醒：当前正在通过非本机地址访问工作台且仍在使用默认密码 admin123，请立即前往设置修改密码！';
+      bar.style.borderColor = '#dc2626';
+      bar.classList.remove('hidden');
+      return;
+    }
+    bar.style.borderColor = '';
     const parts = [];
     if (needPwd) parts.push('改一下默认密码 admin123');
     if (needLlm) parts.push('填入 DeepSeek 或豆包 API Key');
     txt.textContent = `友情提醒：建议完成「${parts.join('」和「')}」，马上就能正常聊天干活。`;
     bar.classList.remove('hidden');
+  }
+
+  async function loadClientMcpConfig() {
+    const mount = document.getElementById('mcpClientMount');
+    if (!mount) return;
+    const res = await api('/api/mcp/client-config').catch(() => null);
+    if (!res || !res.ok) return;
+    state.mcpClientInfo = res;
+    mount.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-bottom:10px;">
+        <div>
+          <label class="muted" style="font-size:11.5px;">接入地址（MCP URL）</label>
+          <div style="display:flex;gap:6px;margin-top:3px;">
+            <input id="mcpClientUrlInp" class="inp" readonly value="${esc(res.mcp_url)}" />
+            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.copyDeployPrompt('mcpClientUrlInp')">复制</button>
+          </div>
+        </div>
+        <div>
+          <label class="muted" style="font-size:11.5px;">专属安全密钥（Bearer Token）</label>
+          <div style="display:flex;gap:6px;margin-top:3px;">
+            <input id="mcpClientTokInp" class="inp" readonly value="${esc(res.mcp_token)}" style="font-family:var(--font-mono);font-size:12px;" />
+            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.copyDeployPrompt('mcpClientTokInp')">复制</button>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.rotateMcpToken()">换新密钥</button>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <span class="muted" style="font-size:11.5px;">直接贴进客户端的 mcp_config.json 配置段：</span>
+          <button type="button" class="btn btn-sm btn-primary" onclick="AOC.copyDeployPrompt('mcpClientJsonBox')">一键复制配置</button>
+        </div>
+        <textarea id="mcpClientJsonBox" class="textarea" rows="5" readonly style="font-family:var(--font-mono);font-size:11.5px;background:var(--bg);">${esc(res.config_json)}</textarea>
+      </div>
+      <div class="muted" style="font-size:11.5px;margin-top:8px;">体检命令：<code>${esc(res.doctor_cmd)}</code></div>
+    `;
+  }
+
+  async function rotateMcpToken() {
+    const res = await api('/api/mcp/rotate-token', { method: 'POST', body: { rotate: true } });
+    if (res.ok) {
+      toast('已生成新的 MCP 安全密钥，旧连接请同步替换');
+      loadClientMcpConfig();
+    }
+  }
+
+  async function loadCapabilityHubConfig() {
+    const mount = document.getElementById('capHubMount');
+    if (!mount) return;
+    const res = await api('/api/capabilities/config').catch(() => null);
+    if (!res || !res.ok) return;
+    const caps = res.capabilities || {};
+    const gr = res.guardrails || {};
+    const usg = res.usage_today || {};
+    const bp = res.blueprint || {};
+    const v = caps.voice_asr || {};
+    const g = caps.image_gen || {};
+    const w = caps.wechat_draft || {};
+    mount.innerHTML = `
+      <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div style="font-size:12.5px;">
+          🛡️ 今日护栏消耗：<strong class="num">${usg.calls_count || 0} / ${gr.daily_max_calls || 50}</strong> 次 · 估算费用 <strong class="num">¥${Number(usg.estimated_cost_rmb || 0).toFixed(2)} / ¥${Number(gr.daily_budget_rmb || 30).toFixed(2)}</strong>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.resetDailyQuota()">清零今日计数</button>
+      </div>
+      <div class="cards-grid-2" style="margin-bottom:12px;">
+        <div style="padding:12px;border-radius:12px;border:1px solid var(--hairline);background:var(--bg);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <strong style="font-size:13.5px;">🎙️ 云端语音转写 ASR</strong>
+            <span class="badge-soft ${v.has_key ? 'badge-green' : ''}">${v.has_key ? '已配' : '未配'}</span>
+          </div>
+          <input id="capAsrUrl" class="inp" style="margin-bottom:6px;" value="${esc(v.base_url || '')}" placeholder="Base URL（例如 https://api.siliconflow.cn/v1）" />
+          <input id="capAsrModel" class="inp" style="margin-bottom:6px;" value="${esc(v.model || '')}" placeholder="模型名" />
+          <input id="capAsrKey" type="password" class="inp" placeholder="${v.has_key ? '已保存（' + esc(v.api_key_masked) + '，留空保持）' : '粘贴 ASR API Key'}" />
+        </div>
+        <div style="padding:12px;border-radius:12px;border:1px solid var(--hairline);background:var(--bg);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <strong style="font-size:13.5px;">🎨 云端 AI 生图配图</strong>
+            <span class="badge-soft ${g.has_key ? 'badge-green' : ''}">${g.has_key ? '已配' : '未配'}</span>
+          </div>
+          <input id="capImgUrl" class="inp" style="margin-bottom:6px;" value="${esc(g.base_url || '')}" placeholder="Base URL" />
+          <input id="capImgModel" class="inp" style="margin-bottom:6px;" value="${esc(g.model || '')}" placeholder="模型名" />
+          <input id="capImgKey" type="password" class="inp" placeholder="${g.has_key ? '已保存（' + esc(g.api_key_masked) + '，留空保持）' : '粘贴生图 API Key'}" />
+        </div>
+        <div style="padding:12px;border-radius:12px;border:1px solid var(--hairline);background:var(--bg);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <strong style="font-size:13.5px;">📰 微信公众号（物理锁死仅推草稿箱）</strong>
+            <span class="badge-soft ${w.has_key ? 'badge-green' : ''}">${w.has_key ? '已配' : '未配'}</span>
+          </div>
+          <input id="capWxId" class="inp" style="margin-bottom:6px;" value="${esc(w.app_id || '')}" placeholder="AppID" />
+          <input id="capWxSec" type="password" class="inp" placeholder="${w.has_key ? '已保存（' + esc(w.app_secret_masked) + '，留空保持）' : '粘贴 AppSecret（绝不开群发权限）'}" />
+        </div>
+        <div style="padding:12px;border-radius:12px;border:1px solid var(--hairline);background:var(--bg);">
+          <strong style="font-size:13.5px;">⛔ 每日费用与次数熔断</strong>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+            <div><label class="muted" style="font-size:11px;">每日预算上限 (¥)</label><input id="capBudgetInp" type="number" step="1" class="inp" value="${Number(gr.daily_budget_rmb || 30)}" /></div>
+            <div><label class="muted" style="font-size:11px;">每日最大调用次数</label><input id="capCallsInp" type="number" step="1" class="inp" value="${Number(gr.daily_max_calls || 50)}" /></div>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:8px;"><input id="capBreakerChk" type="checkbox" ${gr.circuit_breaker_enabled ? 'checked' : ''} /> 启用超限自动熔断（防误刷烧额度）</label>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-bottom:12px;">
+        <div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(22,163,74,0.25);background:rgba(22,163,74,0.04);font-size:12px;">
+          <strong style="color:#15803d;">☁️ 85% 建议放云端多人/多机共享</strong>
+          <ul style="margin:6px 0 0;padding-left:16px;line-height:1.6;">
+            ${(bp.cloud_shared_85 || []).map((x) => `<li><strong>${esc(x.name)}</strong>：${esc(x.desc)}</li>`).join('')}
+          </ul>
+        </div>
+        <div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(220,38,38,0.25);background:rgba(220,38,38,0.04);font-size:12px;">
+          <strong style="color:#b91c1c;">🔒 15% 严禁上云（留在本机隔离）</strong>
+          <ul style="margin:6px 0 0;padding-left:16px;line-height:1.6;">
+            ${(bp.local_isolated_15 || []).map((x) => `<li><strong>${esc(x.name)}</strong>：${esc(x.desc)}</li>`).join('')}
+          </ul>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;">
+        <button type="button" class="btn btn-primary btn-sm" onclick="AOC.saveCapabilityHub()">💾 保存扩展能力与熔断规则</button>
+      </div>
+    `;
+  }
+
+  async function saveCapabilityHub() {
+    const res = await api('/api/capabilities/config', {
+      method: 'POST',
+      body: {
+        capabilities: {
+          voice_asr: { base_url: document.getElementById('capAsrUrl').value.trim(), model: document.getElementById('capAsrModel').value.trim(), api_key: document.getElementById('capAsrKey').value.trim() },
+          image_gen: { base_url: document.getElementById('capImgUrl').value.trim(), model: document.getElementById('capImgModel').value.trim(), api_key: document.getElementById('capImgKey').value.trim() },
+          wechat_draft: { app_id: document.getElementById('capWxId').value.trim(), app_secret: document.getElementById('capWxSec').value.trim() },
+        },
+        guardrails: {
+          daily_budget_rmb: Number(document.getElementById('capBudgetInp').value || 30),
+          daily_max_calls: Number(document.getElementById('capCallsInp').value || 50),
+          circuit_breaker_enabled: !!document.getElementById('capBreakerChk').checked,
+        },
+      },
+    });
+    if (res.ok) {
+      toast('已保存公共扩展能力与每日熔断上限');
+      loadCapabilityHubConfig();
+    } else {
+      toast(res.error || '保存失败');
+    }
+  }
+
+  async function resetDailyQuota() {
+    const res = await api('/api/capabilities/reset-daily', { method: 'POST', body: {} });
+    if (res.ok) {
+      toast('已清零今日护栏计数');
+      loadCapabilityHubConfig();
+    }
+  }
+
+  function openImportBackupModal() {
+    openModal(`
+      <h3 style="margin:0 0 6px;">📥 导入恢复工作台快照（本地调教 → 一键搬家上云）</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 10px;">选择从旧工作台导出的 <code>agent-office-backup.json</code>，或直接粘贴 JSON 内容。会合并恢复员工、工作经验、技能、工作流及零代码自建模块（不含密钥）。</p>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <input id="impBackupFile" type="file" accept=".json,application/json" class="inp" />
+        <textarea id="impBackupJson" class="textarea" rows="8" placeholder="也可直接把 agent-office-backup.json 的全部内容粘贴在这里..."></textarea>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">取消</button>
+          <button type="button" class="btn btn-primary" onclick="AOC.submitImportBackup()">🚀 立即合并恢复</button>
+        </div>
+      </div>
+    `);
+    const fileInp = document.getElementById('impBackupFile');
+    if (fileInp) {
+      fileInp.addEventListener('change', () => {
+        const f = fileInp.files && fileInp.files[0];
+        if (!f) return;
+        const reader = new FileReader();
+        reader.onload = () => { document.getElementById('impBackupJson').value = String(reader.result || ''); };
+        reader.readAsText(f, 'utf-8');
+      });
+    }
+  }
+
+  async function submitImportBackup() {
+    const raw = (document.getElementById('impBackupJson').value || '').trim();
+    if (!raw) return toast('请先选择备份文件或粘贴内容');
+    try {
+      const parsed = JSON.parse(raw);
+      const res = await api('/api/backup/import', { method: 'POST', body: { backup: parsed } });
+      if (!res.ok) return toast(res.error || '恢复失败');
+      closeModal();
+      toast(`搬家恢复完成！新导入员工 ${res.restored_employees} 位、经验 ${res.restored_memories} 条、自建模块 ${res.restored_custom_modules} 个`);
+      await loadAllMeta();
+    } catch (err) {
+      toast('JSON 格式有误：' + (err.message || err));
+    }
+  }
+
+  async function openUpgradeCenterModal() {
+    openModal('<div class="muted" style="padding:20px;text-align:center;">正在扫描代码仓状态与自定义插件分层...</div>');
+    const st = await api('/api/upgrade/status');
+    if (!st.ok) return toast('读取升级状态失败');
+    const official = st.official_modules || [];
+    const overridden = st.overridden_modules || [];
+    const customAddons = st.custom_addon_modules || [];
+    const zeroCode = st.zero_code_modules || [];
+    openModal(`
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h3 style="margin:0;">🔄 版本平滑升级 & 插件零冲突扩展中心</h3>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.closeModal()">关闭</button>
+      </div>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">工作台采用「官方内核 (<code>modules/</code>) + 个人免冲突覆盖层 (<code>custom_addons/</code>) + 数据库 (<code>data/</code>)」三层分离：只要插件放对位置，以后拉取 GitHub 新版永不丢数据、不覆盖二开。</p>
+
+      <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);font-size:12px;margin-bottom:12px;">
+        <div>当前版本：<strong>${esc(st.app_version)}</strong> ${st.local_sha ? `(${esc(st.local_sha)})` : ''} · 内核改动检测：<strong style="color:${st.tracked_clean ? '#15803d' : '#b45309'};">${st.tracked_clean ? '✓ 内核干净，可直接 bash scripts/upgrade.sh 一键升级' : `⚠️ 检测到 ${st.modified_tracked_files.length} 个内核文件被直接改动`}</strong></div>
+        ${st.tracked_clean ? '' : `<div class="muted" style="margin-top:4px;">已改动：${esc(st.modified_tracked_files.join('、'))}</div>`}
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">🧩 你当前的扩展隔离状态：</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:12px;">
+          <span class="badge-soft badge-green">免冲突自建模块（库内）：${zeroCode.length} 个</span>
+          <span class="badge-soft badge-blue">独立插件 (custom_addons/)：${customAddons.length} 个</span>
+          <span class="badge-soft badge-purple">覆盖官方二开版：${overridden.length} 个</span>
+        </div>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">🛠️ 想魔改某个内置插件？先一键分叉到 <code>custom_addons/</code> 再改：</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${official.map((p) => `<button type="button" class="btn btn-sm btn-tonal" onclick="AOC.forkOfficialPlugin('${esc(p.id)}')">${esc(p.icon)} 分叉 ${esc(p.name)}</button>`).join('')}
+        </div>
+      </div>
+
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong style="font-size:12.5px;">🤖 有二开冲突时，把这段话复制给 AI 自动三方合并升级：</strong>
+          <button type="button" class="btn btn-sm btn-primary" onclick="AOC.copyDeployPrompt('upgAiPromptBox')">复制 AI 升级指令</button>
+        </div>
+        <textarea id="upgAiPromptBox" class="textarea" rows="5" readonly style="font-size:11.5px;line-height:1.5;">${esc(st.ai_merge_prompt)}</textarea>
+      </div>
+    `);
+  }
+
+  async function forkOfficialPlugin(pid) {
+    const res = await api('/api/addons/fork', { method: 'POST', body: { plugin_id: pid } });
+    if (res.ok) {
+      toast(res.message || `已分叉至 custom_addons/${pid}`);
+      await loadAllMeta();
+      openUpgradeCenterModal();
+    } else {
+      toast(res.error || '分叉失败');
+    }
   }
 
   function renderOnboardingCard() {
@@ -3274,6 +3534,13 @@
     deleteCustomModule,
     openDeployCaptainModal,
     copyDeployPrompt,
+    rotateMcpToken,
+    saveCapabilityHub,
+    resetDailyQuota,
+    openImportBackupModal,
+    submitImportBackup,
+    openUpgradeCenterModal,
+    forkOfficialPlugin,
     setMarketCat,
     onboardMarket,
     onboardMarketByAlias,
