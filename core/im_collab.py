@@ -313,24 +313,37 @@ def _build_offline_guidance(
     recall_res: dict[str, Any],
     action_ctx: str = "",
     skills_ctx: str = "",
+    plugin_ctx: str = "",
 ) -> str:
     header = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {recall_res['total_active_count']} 条记忆]"
-    recalled = recall_res.get("recalled") or []
-    mem_summary = "\n".join(
-        f"- **{m['title']}**"
-        for m in recalled[:4]
-    ) or "- 当前岗位已就绪，平时聊到的规矩我都会自动记住。"
-    skill_block = f"\n🛠️ **已启用配套技能**：\n{skills_ctx}\n" if skills_ctx else ""
-    act_block = f"\n✅ **已为你直接处理**：\n{action_ctx}\n" if action_ctx else ""
-    return (
-        f"{header}\n"
-        f"收到：「{user_text[:60]}」。\n"
-        f"{act_block}"
-        f"{skill_block}\n"
-        f"我已经结合下面这些自带/学到的工作经验准备好帮你：\n"
-        f"{mem_summary}\n\n"
-        f"👉 目前还没填 AI 密钥，请到左侧 **「⚙️ 系统与 AI 设置」** 粘贴你的 DeepSeek 或豆包 API Key，马上就能和我正常对话。"
-    )
+    clean_q = re.sub(r"^\[跨端派活自动兜底\]\s*", "", str(user_text or "").strip())
+    is_remember = any(k in clean_q for k in _REMEMBER_TRIGGERS)
+
+    lines: list[str] = [header]
+    if action_ctx:
+        lines.append(f"帮你直接办妥了：\n{action_ctx.strip()}")
+    elif is_remember:
+        lines.append("明白，这条做法我记下来了，后面按你交代的这个标准来。")
+    elif any(k in clean_q for k in ("总结", "今日", "汇总", "进展", "盘点", "汇报")):
+        summary_snippet = ""
+        if plugin_ctx:
+            ctx_lines = [ln.strip("- ").strip() for ln in plugin_ctx.splitlines() if ln.strip()]
+            if ctx_lines:
+                summary_snippet = "；".join(ctx_lines[:3])
+        if summary_snippet:
+            lines.append(f"我刚顺手帮你扫了一遍工作台现在的动态：{summary_snippet}。")
+        else:
+            lines.append(f"关于「{clean_q[:42]}」，我这边工位已经就绪，随时可以把手头待办或原始素材甩给我。")
+    else:
+        role_hint = str(emp.get("tagline") or emp.get("duties") or emp.get("title") or "").strip()
+        if len(role_hint) > 48:
+            role_hint = role_hint[:48].rstrip("，、；。") + "。"
+        lines.append(f"我看了你说的「{clean_q[:48]}{'...' if len(clean_q) > 48 else ''}」。这块刚好归我（{emp['title']}）盯着，{role_hint}")
+
+    if not action_ctx:
+        lines.append("目前还没接入大模型 Key，我先用快捷模式应答；去左侧「⚙️ 系统与 AI 设置」贴上 DeepSeek 或火山豆包密钥后，我就能直接结合你的完整上下文出方案和长文了。")
+
+    return "\n\n".join(lines)
 
 
 def _generate_agent_reply_outside_lock(
@@ -343,33 +356,37 @@ def _generate_agent_reply_outside_lock(
     plugin_context: str = "",
     action_context: str = "",
     skills_context: str = "",
+    workflow_context: str = "",
     slot: str = "primary",
 ) -> tuple[str, dict[str, Any]]:
     badge_line = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {recall_res['total_active_count']} 条记忆]"
+    clean_user = re.sub(r"^\[跨端派活自动兜底\]\s*", "", str(user_text or "").strip())
     sys_prompt = (
-        f"你是「{emp['alias']}（{emp['real_name']}）· {emp['title']}」，所属部门：{emp['department_name']}。\n"
-        f"【职业灵魂锚点】{emp['soul_anchor']}\n"
+        f"你是工作室的数字同事「{emp['alias']}（{emp['real_name']}）· {emp['title']}」，所属部门：{emp['department_name']}。\n"
+        f"【职业性格与口吻】{emp['soul_anchor']}\n"
         f"【岗位职责】{emp['duties']}\n"
-        f"【绝对红线】{emp['red_lines']}\n\n"
-        f"【回复硬性格式】\n"
-        f"1. 第一行必须严格原样输出：{badge_line}\n"
-        f"2. 以「{emp['alias']}」第一人称职业口吻直接回答问题、给可执行建议或产出草稿，用通俗大白话讲清要点，不演戏闲扯。\n"
-        f"3. 遇到没有提供的真实实验数据、财务数字或未核实事实，必须标注 [待核/待补]，严禁编造。\n"
+        f"【底线红线】{emp['red_lines']}\n\n"
+        f"【说话方式（重要）】\n"
+        f"1. 第一行必须原样保留：{badge_line}（前端会自动收进卡片角标，不会打断阅读）。\n"
+        f"2. 从第二行开始，请用真人在微信/工位里跟搭档说话的自然口吻直接回应：直奔重点、说出判断或交付物、语气稳重真诚；不要重复复述“收到：「...」”，不要机械罗列技能名称或内部 ID。\n"
+        f"3. 没有给出的真实实验数据、金额或未核实事实，标清 [待核/待补]，绝不编造。\n"
     )
     if skills_context:
-        sys_prompt += f"\n【你当前启用的配套技能卡（Skills）】\n{skills_context}\n"
+        sys_prompt += f"\n【你熟练掌握的专业技能规范】\n{skills_context}\n"
+    if workflow_context:
+        sys_prompt += f"\n【你参与的团队业务工作流与上下游交接标准】\n{workflow_context}\n"
     if recall_res.get("prompt_block"):
-        sys_prompt += f"\n【本次自动调取的长期工作经验（共 {recall_res['total_active_count']} 条，已加载相关 {recall_res['loaded_count']} 条）】\n{recall_res['prompt_block']}\n"
+        sys_prompt += f"\n【自动回忆起的相关工作经验（共 {recall_res['total_active_count']} 条，本次参考 {recall_res['loaded_count']} 条）】\n{recall_res['prompt_block']}\n"
     if plugin_context:
-        sys_prompt += f"\n【工作台业务模块实时摘要】\n{plugin_context}\n"
+        sys_prompt += f"\n【工作台业务模块实时情况】\n{plugin_context}\n"
     if action_context:
-        sys_prompt += f"\n【系统刚刚已经替主理人直接落地执行的动作（请在回复里自然确认）】\n{action_context}\n"
+        sys_prompt += f"\n【系统已经直接替主理人落库办妥的事项（请在回复里自然告知对方）】\n{action_context}\n"
     if relay_context:
-        sys_prompt += f"\n【前序同事刚产出的接力内容（请在此基础上继续推进）】\n{relay_context}\n"
+        sys_prompt += f"\n【前面同事刚刚产出的接力内容（请自然承接继续推进）】\n{relay_context}\n"
 
     llm_msgs = [{"role": "system", "content": sys_prompt}]
     llm_msgs.extend(history_msgs[-8:])
-    llm_msgs.append({"role": "user", "content": user_text})
+    llm_msgs.append({"role": "user", "content": clean_user})
 
     res = llm_gateway.chat_completion(llm_msgs, slot=slot, temperature=0.55, max_tokens=1800, timeout=45)
     if res.get("ok"):
@@ -384,7 +401,14 @@ def _generate_agent_reply_outside_lock(
         }
         return final_text, meta
 
-    offline_text = _build_offline_guidance(emp, user_text, recall_res, action_ctx=action_context, skills_ctx=skills_context)
+    offline_text = _build_offline_guidance(
+        emp,
+        clean_user,
+        recall_res,
+        action_ctx=action_context,
+        skills_ctx=skills_context,
+        plugin_ctx=plugin_context,
+    )
     meta = {
         "mode": "offline_cogmem",
         "reason": res.get("error") or "未配置 API Key",
@@ -403,6 +427,7 @@ def send_chat_and_reply(
     slot: str = "primary",
     plugin_context_fn=None,
     plugin_manager: Any = None,
+    extra_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Handle user message -> dialog-first action -> permission check -> auto memory upgrade -> @mention relay."""
     text = str(user_text or "").strip()
@@ -501,7 +526,8 @@ def send_chat_and_reply(
             for t_emp in targets:
                 recall_res = cogmem_gherkin.recall_cognition(conn, t_emp["id"], text, max_items=6)
                 skills_ctx = org_capabilities.get_active_skills_prompt_block(conn, t_emp["id"])
-                prepared_targets.append((t_emp, recall_res, skills_ctx))
+                wf_proto = org_capabilities.build_agent_workflow_protocol(conn, t_emp["id"], t_emp["alias"])
+                prepared_targets.append((t_emp, recall_res, skills_ctx, wf_proto))
         finally:
             conn.close()
 
@@ -510,7 +536,7 @@ def send_chat_and_reply(
     # Step 2: Outside DB_LOCK, call LLM sequentially so @mention relay sees earlier agent output!
     reply_payloads: list[tuple[dict[str, Any], str, dict[str, Any]]] = []
     relay_acc: list[str] = []
-    for t_emp, recall_res, skills_ctx in prepared_targets:
+    for t_emp, recall_res, skills_ctx, wf_proto in prepared_targets:
         relay_str = "\n\n".join(relay_acc)
         reply_text, meta = _generate_agent_reply_outside_lock(
             emp=t_emp,
@@ -521,10 +547,13 @@ def send_chat_and_reply(
             plugin_context=plugin_ctx,
             action_context=action_out.get("context_note") or "",
             skills_context=skills_ctx,
+            workflow_context=wf_proto,
             slot=slot,
         )
         if action_out.get("receipts"):
             meta["action_receipts"] = action_out["receipts"]
+        if isinstance(extra_meta, dict):
+            meta.update(extra_meta)
         reply_payloads.append((t_emp, reply_text, meta))
         relay_acc.append(f"【{t_emp['alias']}（{t_emp['title']}）的回复】\n{reply_text[:1200]}")
 

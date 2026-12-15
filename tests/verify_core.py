@@ -381,9 +381,9 @@ def main() -> None:
         assert st == 200 and bkp["ok"] and "mcp_token" not in json.dumps(bkp) and "password_hash" not in json.dumps(bkp)
         print("[PASS] DSM Studio OS (Dual Changelog, Wish Workshop, Ctrl+K Search, Safe Backup) OK")
 
-        # v2.4.0 / v2.5.0 / v2.6.0 / v2.7.0 Checks
+        # v2.4.0 / v2.5.0 / v2.6.0 / v2.7.0 / v2.8.0 Checks
         st, hlth = c.req("GET", "/api/health")
-        assert st == 200 and hlth["version"] == "2.7.0", f"Expected v2.7.0, got {hlth}"
+        assert st == 200 and hlth["version"] == "2.8.0", f"Expected v2.8.0, got {hlth}"
 
         st, sc1 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "周五下午2点安排车贴打样测试"})
         assert st == 200 and sc1["ok"] and "[📋 阿秘（秦秘）日程秘书]" in sc1["reply"]
@@ -593,7 +593,7 @@ def main() -> None:
 
         # v2.7.0 Checks: Upgrade Status, Read-Only MCP Upgrade Assessment & Isolated Git One-Click Upgrade + Conflict Protection
         st_us, us_res = c.req("GET", "/api/upgrade/status")
-        assert st_us == 200 and us_res["app_version"] == "v2.7.0" and us_res["personalizations"]["user_memories_count"] >= 1
+        assert st_us == 200 and us_res["app_version"] == "v2.8.0" and us_res["personalizations"]["user_memories_count"] >= 1
         st_mc, mc_res = c.req(
             "POST",
             "/mcp",
@@ -603,6 +603,24 @@ def main() -> None:
         assert st_mc == 200 and "ai_evaluation" in mc_res["result"]["content"][0]["text"]
         st_up_chk, up_chk = c.req("POST", "/api/upgrade/check", {"fetch_remote": False, "allow_llm": False})
         assert st_up_chk == 200 and up_chk["ok"] and "external_ai_eval_prompt" in up_chk["ai_evaluation"]
+
+        # v2.8.0 Checks: Natural Colleague Dialogue & Ruichi-Style Workflow Edges / SOP / Runs + Loopback Memory
+        assert "已启用配套技能" not in d3["output_text"] and "[跨端派活自动兜底]" not in d3["output_text"]
+        st_w2, w2_res = c.req("GET", "/api/workflows")
+        maker_wf = next(w for w in w2_res["workflows"] if w["id"] == "wf_maker_to_shelf")
+        assert len(maker_wf["edges"]) >= 3 and maker_wf["has_loops"] and "## 2." in maker_wf["sop_markdown"]
+        st_sop, sop_res = c.req("POST", "/api/workflows/wf_maker_to_shelf/sop", {"sop_markdown": "# 《3D打印改装件》SOP\n\n- 耐温默认 PETG", "change_note": "精简红线"})
+        assert st_sop == 200 and sop_res["ok"] and "PETG" in sop_res["workflow"]["sop_markdown"]
+        st_run1, run1 = c.req("POST", "/api/workflow-runs", {"workflow_id": "wf_maker_to_shelf", "title": "杯架测试单", "context_note": "PETG小批试产"})
+        assert st_run1 == 200 and run1["ok"] and run1["run"]["current_step_index"] == 0
+        rid_run = run1["run"]["id"]
+        st_adv1, adv1 = c.req("POST", f"/api/workflow-runs/{rid_run}/advance", {"action": "complete"})
+        assert st_adv1 == 200 and adv1["run"]["current_step_index"] == 1
+        st_rej, rej1 = c.req("POST", f"/api/workflow-runs/{rid_run}/advance", {"action": "reject", "note": "壁厚再加厚 0.5mm"})
+        assert st_rej == 200 and rej1["run"]["current_step_index"] == 0 and rej1["captured_encounter"] is not None
+        st_mwf, mwf = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "list_workflow_runs", "arguments": {}}}, extra_headers={"Authorization": f"Bearer {mcp_tok}"})
+        assert st_mwf == 200 and "杯架测试单" in mwf["result"]["content"][0]["text"]
+        print("[PASS] v2.8.0 Natural Colleague Dialogue, Workflow Canvas Edges/SOP & Runs Loopback OK")
 
         # Real isolated temporary git upstream -> downstream clone upgrade simulation
         sys.path.insert(0, ROOT)

@@ -26,6 +26,8 @@ READ_ONLY_TOOLS = {
     "pull_delivered_file",
     "list_employee_reviews",
     "check_upstream_upgrade",
+    "list_workflows",
+    "list_workflow_runs",
 }
 
 BYOA_TOOLS = {

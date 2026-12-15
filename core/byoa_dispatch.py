@@ -374,11 +374,12 @@ def create_dispatch(
     room_id = f"dm:{requested_by}:{emp['id']}"
     chat_res = im_collab.send_chat_and_reply(
         room_id=room_id,
-        user_text=f"[跨端派活自动兜底] {clean_task}",
+        user_text=clean_task,
         username=requested_by,
         display_name=display_name,
         plugin_context_fn=plugin_manager.build_agent_plugin_context if plugin_manager else None,
         plugin_manager=plugin_manager,
+        extra_meta={"fallback_reason": "本机算力节点暂未在线，已自动由工作室云端接力回应"},
     )
     reply_txt = (chat_res.get("replies") or [{}])[0].get("content") or "已由云端工作室兜底处理完毕。"
 

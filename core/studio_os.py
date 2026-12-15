@@ -13,9 +13,20 @@ from typing import Any
 
 from core.db import BASE_DIR, now_str
 
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.8.0"
 
 BUILTIN_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v2.8.0",
+        "title": "自然同事对话体验与瑞驰同款点阵工作流画布、同源 SOP 及流转单",
+        "date": "2026-12-15",
+        "author": "系统内置",
+        "items": [
+            {"tag": "对话", "tone": "blue", "text": "优化全员数字同事说话口吻并支持聊天气泡 Markdown 排版渲染，去掉机械技能罗列与角标刷屏，像真人搭档一样自然交流"},
+            {"tag": "画布", "tone": "green", "text": "重构「🔀 成型工作流」为点阵画布视图：支持横/竖排切换、缩放拖拽、琥珀色虚线「↩ 打回重修」循环箭头、节点详情抽屉与同源 SOP 手册在线编辑"},
+            {"tag": "流转", "tone": "purple", "text": "上线「📋 业务流转单」追踪引擎与 MCP 工具：可一键发起流程单、人工确认放行或打回上游自动沉淀避坑经验"},
+        ],
+    },
     {
         "version": "v2.7.0",
         "title": "智能评估与防冲突一键升级：阿台更新顾问、个性化护栏与自动备份重启",

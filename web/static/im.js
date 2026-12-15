@@ -215,6 +215,38 @@
     refreshRooms();
   }
 
+  function parseImBubbleDisplay(raw) {
+    let txt = String(raw == null ? '' : raw);
+    let badgeNote = '';
+    const lines = txt.split('\n');
+    const first = (lines[0] || '').trim();
+    const bm = first.match(/^\[([^\]]*已上岗\s*·\s*已加载\s*(\d+)\s*条记忆)\]$/);
+    if (bm) {
+      badgeNote = `已参考 ${bm[2]} 条经验`;
+      txt = lines.slice(1).join('\n').replace(/^\s*\n/, '');
+    }
+    return { cleanText: txt.trim(), badgeNote };
+  }
+
+  function renderImMarkdown(raw) {
+    const blocks = String(raw || '').split('\n');
+    const out = [];
+    for (let ln of blocks) {
+      const s = esc(ln.trimEnd());
+      const fmt = s
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/`([^`]+)`/g, '<code>$1</code>');
+      if (!fmt.trim()) {
+        out.push('<div style="height:6px;"></div>');
+      } else if (/^[-*]\s+/.test(fmt)) {
+        out.push(`<div>• ${fmt.replace(/^[-*]\s+/, '')}</div>`);
+      } else {
+        out.push(`<div>${fmt}</div>`);
+      }
+    }
+    return out.join('');
+  }
+
   async function refreshActiveMessages(isPoll) {
     if (!st.activeRoomId) return;
     const res = await api(`/api/im/messages?room_id=${encodeURIComponent(st.activeRoomId)}`);
@@ -225,10 +257,17 @@
       const cls = m.sender_type === 'human' ? 'is-human' : (m.sender_type === 'system' ? 'is-system' : 'is-agent');
       if (cls === 'is-system') return `<div class="im-bubble-row is-system">${esc(m.content)}</div>`;
       const receipts = (m.meta && m.meta.action_receipts) || [];
+      let bodyHtml = esc(m.content);
+      let badgeNote = '';
+      if (cls === 'is-agent') {
+        const parsed = parseImBubbleDisplay(m.content);
+        badgeNote = parsed.badgeNote;
+        bodyHtml = renderImMarkdown(parsed.cleanText);
+      }
       return `
         <div class="im-bubble-row ${cls}">
-          <div class="muted" style="font-size:11px;margin-bottom:2px;">${esc(m.sender_badge || '')} ${esc(m.sender_name)}</div>
-          <div class="im-bubble">${esc(m.content)}</div>
+          <div class="muted" style="font-size:11px;margin-bottom:2px;">${esc(m.sender_badge || '')} ${esc(m.sender_name)}${badgeNote ? ` · ${esc(badgeNote)}` : ''}</div>
+          <div class="im-bubble">${bodyHtml}</div>
           ${receipts.length ? `<div style="margin-top:4px;font-size:11.5px;color:var(--primary);">${receipts.map((r) => `✓ ${esc(r.title)}`).join(' · ')}</div>` : ''}
         </div>
       `;

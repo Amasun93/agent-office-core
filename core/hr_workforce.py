@@ -245,12 +245,11 @@ def _emit_onboarding_welcome(conn: sqlite3.Connection, emp: dict[str, Any], acto
 
     im_collab.init_im_schema(conn)
     badge_line = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {emp['memory_count']} 条记忆]"
+    duty_short = str(emp.get("duties") or "").strip()[:110]
     text = (
         f"{badge_line}\n"
-        f"主理人好！我是{emp['alias']}（{emp['real_name']}），担任「{emp['title']}」，"
-        f"已入驻「{emp['department_name']}」工位就绪。\n"
-        f"核心职责：{emp['duties'][:140]}{'...' if len(emp['duties']) > 140 else ''}\n"
-        f"安全红线：{emp['red_lines']}"
+        f"你好！我是{emp['alias']}（{emp['real_name']}），今天起在「{emp['department_name']}」担任{emp['title']}。\n"
+        f"后面主要帮你负责{duty_short}{'...' if len(str(emp.get('duties') or '')) > 110 else ''}，有什么事直接在群里喊我或私聊交代就行。"
     )
     dm_id = im_collab.ensure_dm_room(conn, actor_username, emp["id"], f"{emp['alias']} · {emp['title']}")
     im_collab.append_message(

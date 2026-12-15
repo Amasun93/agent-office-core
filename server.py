@@ -312,6 +312,55 @@ def _build_builtin_mcp_tools() -> list[dict[str, Any]]:
             finally:
                 conn.close()
 
+    def _t_list_workflows(args: dict[str, Any]) -> dict[str, Any]:
+        with db.DB_LOCK:
+            conn = db.get_db()
+            try:
+                return {"ok": True, "workflows": org_capabilities.list_workflows(conn)}
+            finally:
+                conn.close()
+
+    def _t_list_workflow_runs(args: dict[str, Any]) -> dict[str, Any]:
+        with db.DB_LOCK:
+            conn = db.get_db()
+            try:
+                runs = org_capabilities.list_workflow_runs(
+                    conn,
+                    workflow_id=str(args.get("workflow_id") or ""),
+                    status=str(args.get("status") or ""),
+                    limit=int(args.get("limit") or 30),
+                )
+                return {"ok": True, "runs": runs}
+            finally:
+                conn.close()
+
+    def _t_start_workflow_run(args: dict[str, Any]) -> dict[str, Any]:
+        return org_capabilities.start_workflow_run(
+            PLUGIN_MANAGER,
+            str(args.get("workflow_id") or "").strip(),
+            title=str(args.get("title") or "").strip(),
+            context_note=str(args.get("context_note") or args.get("task") or "").strip(),
+            username="mcp",
+            display_name="MCP 协同发起",
+        )
+
+    def _t_advance_workflow_run(args: dict[str, Any]) -> dict[str, Any]:
+        with db.DB_LOCK:
+            conn = db.get_db()
+            try:
+                ridx = args.get("reject_to_index")
+                return org_capabilities.advance_workflow_run(
+                    conn,
+                    str(args.get("run_id") or "").strip(),
+                    str(args.get("action") or "complete").strip(),
+                    note=str(args.get("note") or ""),
+                    reject_to_index=int(ridx) if ridx is not None else None,
+                    actor_username="mcp",
+                    actor_display="MCP 协同推进",
+                )
+            finally:
+                conn.close()
+
     return [
         {
             "name": "list_digital_employees",
@@ -421,6 +470,54 @@ def _build_builtin_mcp_tools() -> list[dict[str, Any]]:
                 "required": ["suite_id"],
             },
             "handler": _t_activate_suite,
+        },
+        {
+            "name": "list_workflows",
+            "description": "列出所有成型工作流、步骤连线拓扑与同源 SOP 操作手册",
+            "inputSchema": {"type": "object", "properties": {}},
+            "handler": _t_list_workflows,
+        },
+        {
+            "name": "list_workflow_runs",
+            "description": "查看正在运行或已完结的业务工作流流转单进度",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workflow_id": {"type": "string"},
+                    "status": {"type": "string", "description": "running / waiting_approval / completed / cancelled"},
+                    "limit": {"type": "integer"},
+                },
+            },
+            "handler": _t_list_workflow_runs,
+        },
+        {
+            "name": "start_workflow_run",
+            "description": "按指定工作流发起一条可追踪进度的业务流转单",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workflow_id": {"type": "string"},
+                    "title": {"type": "string"},
+                    "context_note": {"type": "string"},
+                },
+                "required": ["workflow_id"],
+            },
+            "handler": _t_start_workflow_run,
+        },
+        {
+            "name": "advance_workflow_run",
+            "description": "推进、审批放行或打回循环指定工作流流转单（打回会自动记入对应数字员工经验）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {"type": "string"},
+                    "action": {"type": "string", "description": "complete / approve / reject / cancel"},
+                    "note": {"type": "string"},
+                    "reject_to_index": {"type": "integer"},
+                },
+                "required": ["run_id", "action"],
+            },
+            "handler": _t_advance_workflow_run,
         },
     ]
 
@@ -682,6 +779,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     departments = org_capabilities.list_department_suites(conn, PLUGIN_MANAGER)
                     office_tree = org_capabilities.build_sidebar_office_tree(conn, PLUGIN_MANAGER)
                     workflows = org_capabilities.list_workflows(conn)
+                    workflow_runs = org_capabilities.list_workflow_runs(conn, limit=25)
                     changelog_info = studio_os.list_changelog(conn, limit=5)
                     cached_upg = upgrade_manager.get_cached_check(conn)
                 finally:
@@ -711,6 +809,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     "departments": departments,
                     "office_tree": office_tree,
                     "workflows": workflows,
+                    "workflow_runs": workflow_runs,
                     "office": office,
                     "pending_approvals": pending_approvals,
                     "onboarding_progress": onboarding_progress,
@@ -737,7 +836,24 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             with db.DB_LOCK:
                 conn = db.get_db()
                 try:
-                    return self._send_json(200, {"ok": True, "workflows": org_capabilities.list_workflows(conn)})
+                    return self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "workflows": org_capabilities.list_workflows(conn),
+                            "workflow_runs": org_capabilities.list_workflow_runs(conn, limit=30),
+                        },
+                    )
+                finally:
+                    conn.close()
+
+        if path == "/api/workflow-runs":
+            wf_filter = str((query.get("workflow_id") or [""])[0]).strip()
+            st_filter = str((query.get("status") or [""])[0]).strip()
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, {"ok": True, "runs": org_capabilities.list_workflow_runs(conn, workflow_id=wf_filter, status=st_filter)})
                 finally:
                     conn.close()
 
@@ -1508,6 +1624,52 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 display_name=user["display_name"],
             )
             return self._send_json(200 if res.get("ok") else 400, res)
+
+        if path.startswith("/api/workflows/") and path.endswith("/sop"):
+            wid = path.split("/")[3]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.update_workflow_sop(
+                        conn,
+                        wid,
+                        str(body.get("sop_markdown") or ""),
+                        change_note=str(body.get("change_note") or ""),
+                        actor_username=user["username"],
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/workflow-runs":
+            res = org_capabilities.start_workflow_run(
+                PLUGIN_MANAGER,
+                str(body.get("workflow_id") or "").strip(),
+                title=str(body.get("title") or "").strip(),
+                context_note=str(body.get("context_note") or body.get("task") or "").strip(),
+                username=user["username"],
+                display_name=user["display_name"],
+            )
+            return self._send_json(200 if res.get("ok") else 400, res)
+
+        if path.startswith("/api/workflow-runs/") and path.endswith("/advance"):
+            rid = path.split("/")[3]
+            ridx = body.get("reject_to_index")
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.advance_workflow_run(
+                        conn,
+                        rid,
+                        str(body.get("action") or "complete").strip(),
+                        note=str(body.get("note") or ""),
+                        reject_to_index=int(ridx) if ridx is not None else None,
+                        actor_username=user["username"],
+                        actor_display=user["display_name"],
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
 
         if path == "/api/changelog":
             with db.DB_LOCK:

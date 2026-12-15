@@ -13,12 +13,26 @@
     departments: [],
     officeTree: [],
     workflows: [],
+    workflowRuns: [],
+    wflSelectedId: '',
+    wflSelectedStepIdx: 0,
+    wflDrawerOpen: false,
+    wflSubView: 'canvas',
+    wflLayoutDir: 'RIGHT',
+    wflZoom: 1,
+    wflPanX: 20,
+    wflPanY: 40,
+    wflGraphBox: { width: 960, height: 320 },
+    wflSopEditing: false,
+    wflVersionOpen: false,
+    wflFullscreen: false,
+    wflHoverEdgeId: '',
     storeFilter: 'all',
     capEmpId: '',
     capData: null,
     _recEmpId: '',
-    appVersion: 'v2.3.0',
-    latestVersion: 'v2.3.0',
+    appVersion: 'v2.8.0',
+    latestVersion: 'v2.8.0',
     llmConfig: null,
     officeSnap: null,
     officeStage: null,
@@ -40,6 +54,90 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  function parseAgentBubbleDisplay(raw, meta) {
+    let txt = String(raw == null ? '' : raw);
+    let badgeNote = '';
+    const lines = txt.split('\n');
+    const first = (lines[0] || '').trim();
+    const m = first.match(/^\[([^\]]*已上岗\s*·\s*已加载\s*(\d+)\s*条记忆)\]$/);
+    if (m) {
+      badgeNote = `已参考 ${m[2]} 条经验`;
+      txt = lines.slice(1).join('\n').replace(/^\s*\n/, '');
+    }
+    const fbReason = (meta && meta.fallback_reason) ? String(meta.fallback_reason) : '';
+    return { cleanText: txt.trim(), badgeNote, fallbackReason: fbReason };
+  }
+
+  function renderChatMarkdown(rawText) {
+    const src = String(rawText == null ? '' : rawText).replace(/\r\n/g, '\n');
+    const lines = src.split('\n');
+    const blocks = [];
+    let inCode = false;
+    let codeLines = [];
+    let listType = '';
+    let listItems = [];
+
+    const fmtInline = (s) => esc(s)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/@([\u4e00-\u9fffA-Za-z0-9_]{1,16})/g, '<span class="mention-hl">@$1</span>');
+
+    const flushList = () => {
+      if (!listItems.length) return;
+      blocks.push(`<${listType}>${listItems.map((it) => `<li>${fmtInline(it)}</li>`).join('')}</${listType}>`);
+      listItems = [];
+      listType = '';
+    };
+
+    for (const rawLn of lines) {
+      const trimmed = rawLn.trim();
+      if (trimmed.startsWith('```')) {
+        flushList();
+        if (inCode) {
+          blocks.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
+          codeLines = [];
+          inCode = false;
+        } else {
+          inCode = true;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeLines.push(rawLn);
+        continue;
+      }
+      if (!trimmed) {
+        flushList();
+        continue;
+      }
+      if (/^#{1,3}\s+/.test(trimmed)) {
+        flushList();
+        const lvl = trimmed.startsWith('### ') ? 'h3' : (trimmed.startsWith('## ') ? 'h2' : 'h1');
+        blocks.push(`<${lvl}>${fmtInline(trimmed.replace(/^#{1,3}\s+/, ''))}</${lvl}>`);
+        continue;
+      }
+      if (/^[-*•]\s+/.test(trimmed)) {
+        if (listType && listType !== 'ul') flushList();
+        listType = 'ul';
+        listItems.push(trimmed.replace(/^[-*•]\s+/, ''));
+        continue;
+      }
+      if (/^\d+\.\s+/.test(trimmed)) {
+        if (listType && listType !== 'ol') flushList();
+        listType = 'ol';
+        listItems.push(trimmed.replace(/^\d+\.\s+/, ''));
+        continue;
+      }
+      flushList();
+      blocks.push(`<p>${fmtInline(rawLn.trimEnd())}</p>`);
+    }
+    flushList();
+    if (inCode && codeLines.length) {
+      blocks.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
+    }
+    return blocks.join('') || '<p></p>';
   }
 
   function toast(msg) {
@@ -274,7 +372,8 @@
       state.departments = boot.departments || [];
       state.officeTree = boot.office_tree || [];
       state.workflows = boot.workflows || [];
-      state.appVersion = boot.app_version || 'v2.5.0';
+      state.workflowRuns = boot.workflow_runs || [];
+      state.appVersion = boot.app_version || 'v2.8.0';
       state.latestVersion = boot.latest_version || state.appVersion;
       state.publicDefaultPwdRisk = !!boot.public_default_pwd_risk;
       state.officeSnap = boot.office || null;
@@ -863,7 +962,10 @@
           await loadAllMeta();
           const rBox = document.getElementById('pmQuickReply');
           if (rBox) {
-            rBox.textContent = (r.replies && r.replies[0] && r.replies[0].content) || (rec && rec.title) || '已办妥';
+            const rawRep = (r.replies && r.replies[0] && r.replies[0].content) || (rec && rec.title) || '已办妥';
+            const parsed = parseAgentBubbleDisplay(rawRep, r.replies && r.replies[0] && r.replies[0].meta);
+            rBox.innerHTML = renderChatMarkdown(parsed.cleanText || rawRep);
+            rBox.classList.add('md-prose');
             rBox.classList.remove('hidden');
           }
         } else {
@@ -1106,8 +1208,11 @@
     if (jumpBtn && targetEmp.id) {
       jumpBtn.onclick = () => openDmWith(targetEmp.id);
     }
-    const reply = (res.replies && res.replies[0]) ? res.replies[0].content : '已收到';
-    box.textContent = reply;
+    const repObj = (res.replies && res.replies[0]) || null;
+    const reply = repObj ? repObj.content : '已收到';
+    const parsedHome = parseAgentBubbleDisplay(reply, repObj && repObj.meta);
+    box.innerHTML = `${parsedHome.fallbackReason ? `<div class="msg-fb-note">☁️ ${esc(parsedHome.fallbackReason)}</div>` : ''}${renderChatMarkdown(parsedHome.cleanText || reply)}`;
+    box.classList.add('md-prose');
     loadAllMeta();
   }
 
@@ -1193,14 +1298,32 @@
       const cls = m.sender_type === 'human' ? 'is-human' : (m.sender_type === 'system' ? 'is-system' : 'is-agent');
       if (cls === 'is-system') return `<div class="msg-row is-system">${esc(m.content)}</div>`;
       const receipts = (m.meta && m.meta.action_receipts) || [];
+      let bodyHtml = '';
+      let badgeNote = '';
+      let fbHtml = '';
+      if (cls === 'is-human') {
+        bodyHtml = esc(m.content).replace(/@([\u4e00-\u9fffA-Za-z0-9_]{1,16})/g, '<span class="mention-hl">@$1</span>');
+      } else {
+        const parsed = parseAgentBubbleDisplay(m.content, m.meta);
+        badgeNote = parsed.badgeNote;
+        if (parsed.fallbackReason) {
+          fbHtml = `<div class="msg-fb-note">☁️ ${esc(parsed.fallbackReason)}</div>`;
+        }
+        bodyHtml = renderChatMarkdown(parsed.cleanText || m.content);
+      }
+      const modeTag = cls === 'is-agent'
+        ? ((m.meta && m.meta.mode === 'llm') ? `☁️ ${(m.meta && m.meta.model) || '云端大模型'}` : '💬 快捷应答')
+        : '';
       return `
         <div class="msg-row ${cls}">
           <div class="msg-meta">
             <span>${esc(m.sender_badge || '')} <strong>${esc(m.sender_name)}</strong></span>
+            ${modeTag ? `<span class="badge-soft" style="font-size:10.5px;padding:1px 6px;">${esc(modeTag)}</span>` : ''}
+            ${badgeNote ? `<span class="badge-soft badge-green" style="font-size:10.5px;padding:1px 6px;">${esc(badgeNote)}</span>` : ''}
             <span>${esc(m.created_at)}</span>
             ${m.sender_type === 'agent' ? `<button type="button" class="btn btn-sm btn-ghost" style="height:22px;padding:0 6px;font-size:11px;" onclick="AOC.saveMsgRule('${esc(m.sender_id)}', '${esc(m.sender_name)}')">📌 记住这条做法</button>` : ''}
           </div>
-          <div class="msg-bubble">${esc(m.content)}</div>
+          <div class="msg-bubble md-prose">${fbHtml}${bodyHtml}</div>
           ${receipts.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">${renderReceiptPillsHtml(receipts)}</div>` : ''}
         </div>
       `;
@@ -1572,15 +1695,14 @@
   }
 
   async function openWorkflowsTab(highlightWfId) {
+    if (highlightWfId) {
+      state.wflSelectedId = highlightWfId;
+      state.wflSelectedStepIdx = 0;
+      state.wflDrawerOpen = false;
+    }
     await switchTab('workforce');
     const btn = document.querySelector('#wfSubSeg .seg-btn[data-sub="workflows"]');
     if (btn) btn.click();
-    if (highlightWfId) {
-      setTimeout(() => {
-        const card = document.querySelector(`[data-wf-id="${highlightWfId}"]`);
-        if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 60);
-    }
   }
 
   async function renderCapabilitiesHub() {
@@ -1776,7 +1898,10 @@
         if (r.ok) {
           document.getElementById('capDirectAskInp').value = '';
           const rep = document.getElementById('capDirectAskReply');
-          rep.textContent = (r.replies && r.replies[0] && r.replies[0].content) || '已办妥';
+          const rawRep = (r.replies && r.replies[0] && r.replies[0].content) || '已办妥';
+          const parsed = parseAgentBubbleDisplay(rawRep, r.replies && r.replies[0] && r.replies[0].meta);
+          rep.innerHTML = renderChatMarkdown(parsed.cleanText || rawRep);
+          rep.classList.add('md-prose');
           rep.classList.remove('hidden');
           await loadAllMeta();
         }
@@ -1847,75 +1972,664 @@
     await loadAllMeta();
   }
 
-  /* ==================== Formed Workflows & Conversational Editor ==================== */
+  /* ==================== Ruichi-Style Workflow Center (Dot-Grid Canvas, SOP & Runs) ==================== */
+  const _WFL_PALETTES = {
+    '阿秘': { bg: '#eff6ff', text: '#1d4ed8', border: '#93c5fd', accent: '#2563eb', icon: '📋' },
+    '阿招': { bg: '#fdf2f8', text: '#be185d', border: '#fbcfe8', accent: '#db2777', icon: '🧭' },
+    '阿台': { bg: '#ecfeff', text: '#0e7490', border: '#a5f3fc', accent: '#0891b2', icon: '🛠️' },
+    '阿设': { bg: '#f1f5f9', text: '#334155', border: '#cbd5e1', accent: '#475569', icon: '🎨' },
+    '阿鸿': { bg: '#eef2ff', text: '#4338ca', border: '#c7d2fe', accent: '#4f46e5', icon: '💻' },
+    '阿模': { bg: '#dbeafe', text: '#1d4ed8', border: '#93c5fd', accent: '#2563eb', icon: '🧱' },
+    '阿嵌': { bg: '#ecfdf5', text: '#047857', border: '#a7f3d0', accent: '#10b981', icon: '🔌' },
+    '阿账': { bg: '#fffbeb', text: '#b45309', border: '#fde68a', accent: '#d97706', icon: '🧾' },
+    '阿闲': { bg: '#fff7ed', text: '#c2410c', border: '#fed7aa', accent: '#ea580c', icon: '🏷️' },
+    '阿导': { bg: '#ede9fe', text: '#6d28d9', border: '#c4b5fd', accent: '#7c3aed', icon: '🎬' },
+    '阿图': { bg: '#fff7ed', text: '#c2410c', border: '#fed7aa', accent: '#ea580c', icon: '🎨' },
+    '阿剪': { bg: '#e0f2fe', text: '#0369a1', border: '#7dd3fc', accent: '#0284c7', icon: '✂️' },
+    '阿文': { bg: '#fce7f3', text: '#be185d', border: '#f9a8d4', accent: '#db2777', icon: '✍️' },
+    '阿报': { bg: '#eff6ff', text: '#1d4ed8', border: '#93c5fd', accent: '#2563eb', icon: '📊' },
+    '阿课': { bg: '#f0fdf4', text: '#15803d', border: '#bbf7d0', accent: '#16a34a', icon: '📚' },
+    '阿论': { bg: '#f5f3ff', text: '#5b21b6', border: '#ddd6fe', accent: '#7c3aed', icon: '📑' },
+    '主理人': { bg: '#fef3c7', text: '#b45309', border: '#fcd34d', accent: '#d97706', icon: '👤' },
+  };
+
+  function _wflOwnerPal(alias, nodeType) {
+    const k = String(alias || '').trim();
+    if (_WFL_PALETTES[k]) return _WFL_PALETTES[k];
+    if (nodeType === 'human_approval' || nodeType === 'human_task') return _WFL_PALETTES['主理人'];
+    if (nodeType === 'tool') return { bg: '#dcfce7', text: '#15803d', border: '#86efac', accent: '#16a34a', icon: '🛠️' };
+    return { bg: '#ede9fe', text: '#6d28d9', border: '#c4b5fd', accent: '#7c3aed', icon: '🤖' };
+  }
+
+  function _wflNodeMeta(nodeType) {
+    if (nodeType === 'human_approval') return { icon: '🟠', label: '人工把关', cls: 'badge-amber' };
+    if (nodeType === 'human_task') return { icon: '👤', label: '真人实操', cls: 'badge-purple' };
+    if (nodeType === 'tool') return { icon: '🛠️', label: '工具模块', cls: 'badge-green' };
+    return { icon: '🤖', label: '数字员工', cls: 'badge-blue' };
+  }
+
+  function _roundedPath(pts, r = 10) {
+    if (!pts || pts.length < 2) return '';
+    if (pts.length === 2) return `M ${pts[0].x} ${pts[0].y} L ${pts[1].x} ${pts[1].y}`;
+    let d = `M ${pts[0].x} ${pts[0].y}`;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const p0 = pts[i - 1], p1 = pts[i], p2 = pts[i + 1];
+      const l1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const l2 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      if (l1 < 1 || l2 < 1) { d += ` L ${p1.x} ${p1.y}`; continue; }
+      const rr = Math.min(r, l1 / 2, l2 / 2);
+      const ax = p1.x - ((p1.x - p0.x) / l1) * rr;
+      const ay = p1.y - ((p1.y - p0.y) / l1) * rr;
+      const bx = p1.x + ((p2.x - p1.x) / l2) * rr;
+      const by = p1.y + ((p2.y - p1.y) / l2) * rr;
+      d += ` L ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)}`;
+    }
+    const last = pts[pts.length - 1];
+    return d + ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+  }
+
+  function _applyWflTransform() {
+    const st = document.getElementById('wflCanvasStage');
+    const lbl = document.getElementById('wflZoomLbl');
+    if (st) st.style.transform = `translate(${state.wflPanX}px, ${state.wflPanY}px) scale(${state.wflZoom})`;
+    if (lbl) lbl.textContent = `${Math.round(state.wflZoom * 100)}%`;
+  }
+
+  function zoomWfl(delta) {
+    state.wflZoom = Math.max(0.45, Math.min(1.6, Number((state.wflZoom + delta).toFixed(2))));
+    _applyWflTransform();
+  }
+
+  function fitWflCanvas(resetZoom = true) {
+    const vp = document.getElementById('wflCanvasViewport');
+    const g = state.wflGraphBox || { width: 960, height: 320 };
+    if (!vp) return _applyWflTransform();
+    const vw = vp.clientWidth || 740;
+    const vh = vp.clientHeight || 390;
+    const pad = 28;
+    const fitZ = Math.max(0.55, Math.min(1.06, Number(Math.min((vw - pad * 2) / g.width, (vh - pad * 2) / g.height).toFixed(2))));
+    if (resetZoom) state.wflZoom = fitZ;
+    state.wflPanX = Math.max(12, Math.round((vw - g.width * state.wflZoom) / 2));
+    state.wflPanY = Math.max(14, Math.round((vh - g.height * state.wflZoom) / 2));
+    _applyWflTransform();
+  }
+
+  function _bindWflPanZoom() {
+    const vp = document.getElementById('wflCanvasViewport');
+    if (!vp || vp.dataset.boundPan) return;
+    vp.dataset.boundPan = '1';
+    let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0, pid = null;
+    vp.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.wfl-cnode') || e.target.closest('.wfl-drawer') || e.target.closest('.wfl-edge-lbl')) return;
+      dragging = true;
+      pid = e.pointerId;
+      sx = e.clientX; sy = e.clientY;
+      ox = state.wflPanX; oy = state.wflPanY;
+      vp.classList.add('is-panning');
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging || (pid !== null && e.pointerId !== pid)) return;
+      state.wflPanX = ox + (e.clientX - sx);
+      state.wflPanY = oy + (e.clientY - sy);
+      _applyWflTransform();
+    });
+    const stop = () => {
+      if (!dragging) return;
+      dragging = false; pid = null;
+      vp.classList.remove('is-panning');
+    };
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    vp.addEventListener('wheel', (e) => {
+      if (e.target.closest('.wfl-drawer')) return;
+      e.preventDefault();
+      zoomWfl(e.deltaY > 0 ? -0.08 : 0.08);
+    }, { passive: false });
+  }
+
+  function hoverWflEdge(eid) {
+    state.wflHoverEdgeId = eid || '';
+    const wf = state.workflows.find((w) => w.id === state.wflSelectedId);
+    if (!wf) return;
+    const hotId = state.wflHoverEdgeId;
+    const connIds = new Set();
+    if (hotId) {
+      const ed = (wf.edges || []).find((x) => x.id === hotId);
+      if (ed) { connIds.add(ed.from); connIds.add(ed.to); }
+    }
+    const selSid = state.wflDrawerOpen && wf.steps[state.wflSelectedStepIdx] ? wf.steps[state.wflSelectedStepIdx].id : '';
+    document.querySelectorAll('#wflNodeLayer .wfl-cnode').forEach((el) => {
+      el.classList.toggle('is-selected', Boolean(selSid && el.dataset.sid === selSid));
+      el.classList.toggle('is-dimmed', Boolean(hotId && !connIds.has(el.dataset.sid)));
+    });
+    document.querySelectorAll('#wflEdgeSvg .wfl-edge-path').forEach((el) => {
+      const isHot = hotId ? (el.dataset.eid === hotId) : (selSid && (el.dataset.from === selSid || el.dataset.to === selSid));
+      el.classList.toggle('is-hot', Boolean(isHot));
+      el.classList.toggle('is-dimmed', Boolean(hotId && el.dataset.eid !== hotId));
+    });
+    document.querySelectorAll('#wflNodeLayer .wfl-edge-lbl').forEach((el) => {
+      el.classList.toggle('is-dimmed', Boolean(hotId && el.dataset.eid !== hotId));
+    });
+  }
+
+  function _renderWflCanvas(curWf) {
+    const stage = document.getElementById('wflCanvasStage');
+    const svg = document.getElementById('wflEdgeSvg');
+    const layer = document.getElementById('wflNodeLayer');
+    if (!stage || !svg || !layer || !curWf) return;
+    _bindWflPanZoom();
+
+    const steps = curWf.steps || [];
+    const edges = curWf.edges || [];
+    if (!steps.length) {
+      svg.innerHTML = '';
+      layer.innerHTML = '';
+      return;
+    }
+    const dir = state.wflLayoutDir || 'RIGHT';
+    const nodeW = 256, nodeH = 124;
+    const gapX = 326, gapY = 176;
+    const hasLoop = edges.some((e) => e.kind === 'loop');
+    const padTop = hasLoop && dir === 'RIGHT' ? 92 : 44;
+    const padLeft = hasLoop && dir === 'DOWN' ? 140 : 44;
+
+    const posMap = {};
+    steps.forEach((st, idx) => {
+      posMap[st.id] = {
+        id: st.id,
+        idx,
+        x: dir === 'DOWN' ? padLeft : padLeft + idx * gapX,
+        y: dir === 'DOWN' ? padTop + idx * gapY : padTop,
+        w: nodeW,
+        h: nodeH,
+      };
+    });
+
+    const graphW = dir === 'DOWN' ? padLeft + nodeW + 120 : padLeft * 2 + Math.max(0, steps.length - 1) * gapX + nodeW;
+    const graphH = dir === 'DOWN' ? padTop * 2 + Math.max(0, steps.length - 1) * gapY + nodeH : padTop + nodeH + 56;
+    state.wflGraphBox = { width: graphW, height: graphH };
+    stage.style.width = `${graphW}px`;
+    stage.style.height = `${graphH}px`;
+    svg.setAttribute('width', String(graphW));
+    svg.setAttribute('height', String(graphH));
+
+    const defsHtml = `
+      <defs>
+        <marker id="wflArrFwd" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M 0 1 L 7 4 L 0 7 z" fill="#64748b"></path></marker>
+        <marker id="wflArrBr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M 0 1 L 7 4 L 0 7 z" fill="#2563eb"></path></marker>
+        <marker id="wflArrLoop" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M 0 1 L 7 4 L 0 7 z" fill="#d97706"></path></marker>
+      </defs>
+    `;
+
+    const lblsHtml = [];
+    let loopSlot = 0;
+    const pathsHtml = edges.map((ed, i) => {
+      const a = posMap[ed.from], b = posMap[ed.to];
+      if (!a || !b) return '';
+      const eid = ed.id || `e_${i + 1}`;
+      const kind = ed.kind || 'forward';
+      let pts = [];
+      let lx = 0, ly = 0;
+
+      if (kind === 'loop') {
+        const ls = loopSlot++;
+        if (dir === 'DOWN') {
+          const leftRail = Math.max(20, a.x - 58 - ls * 28);
+          pts = [
+            { x: a.x, y: a.y + a.h * 0.5 },
+            { x: leftRail, y: a.y + a.h * 0.5 },
+            { x: leftRail, y: b.y + b.h * 0.5 },
+            { x: b.x, y: b.y + b.h * 0.5 },
+          ];
+          lx = leftRail;
+          ly = (a.y + b.y + b.h) / 2;
+        } else {
+          const arcY = Math.max(22, Math.min(a.y, b.y) - 42 - ls * 26);
+          pts = [
+            { x: a.x + a.w * 0.5, y: a.y },
+            { x: a.x + a.w * 0.5, y: arcY },
+            { x: b.x + b.w * 0.5, y: arcY },
+            { x: b.x + b.w * 0.5, y: b.y },
+          ];
+          lx = (a.x + b.x + b.w) / 2;
+          ly = arcY;
+        }
+      } else if (dir === 'DOWN') {
+        const x1 = a.x + a.w * 0.5, y1 = a.y + a.h;
+        const x2 = b.x + b.w * 0.5, y2 = b.y;
+        pts = [{ x: x1, y: y1 }, { x: x2, y: y2 }];
+        lx = (x1 + x2) / 2;
+        ly = (y1 + y2) / 2;
+      } else {
+        const x1 = a.x + a.w, y1 = a.y + a.h * 0.5;
+        const x2 = b.x, y2 = b.y + b.h * 0.5;
+        pts = [{ x: x1, y: y1 }, { x: x2, y: y2 }];
+        lx = (x1 + x2) / 2;
+        ly = (y1 + y2) / 2;
+      }
+
+      if (ed.label) {
+        lblsHtml.push(`<div class="wfl-edge-lbl kind-${esc(kind)}" data-eid="${esc(eid)}" style="left:${lx.toFixed(1)}px;top:${ly.toFixed(1)}px;" onmouseenter="AOC.hoverWflEdge('${esc(eid)}')" onmouseleave="AOC.hoverWflEdge('')">${esc(ed.label)}</div>`);
+      }
+      const marker = kind === 'loop' ? 'url(#wflArrLoop)' : (kind === 'branch' ? 'url(#wflArrBr)' : 'url(#wflArrFwd)');
+      const dStr = _roundedPath(pts, 10);
+      return `<path class="wfl-edge-path kind-${esc(kind)}" data-eid="${esc(eid)}" data-from="${esc(ed.from)}" data-to="${esc(ed.to)}" d="${dStr}" marker-end="${marker}"></path>`;
+    }).join('');
+    svg.innerHTML = defsHtml + pathsHtml;
+
+    const modMap = {};
+    state.plugins.forEach((p) => { modMap[p.id] = p; });
+    const nodesHtml = steps.map((st, idx) => {
+      const pos = posMap[st.id];
+      const meta = _wflNodeMeta(st.node_type);
+      const pal = _wflOwnerPal(st.actor_alias || st.owner_name, st.node_type);
+      const loopIn = edges.some((e) => e.to === st.id && e.kind === 'loop');
+      const sks = (st.skill_names || []).slice(0, 2);
+      const modObj = st.module_id ? modMap[st.module_id] : null;
+      const isSel = state.wflDrawerOpen && state.wflSelectedStepIdx === idx;
+      return `
+        <button type="button" class="wfl-cnode type-${esc(st.node_type || 'agent')} ${isSel ? 'is-selected' : ''}" data-sid="${esc(st.id)}" style="left:${pos.x}px;top:${pos.y}px;border-left-color:${pal.accent};" onclick="AOC.selectWflStep(${idx}, true)">
+          <div class="wfl-cnode-head">
+            <div style="display:flex;align-items:center;gap:5px;">
+              <span class="wfl-node-stepnum">#${idx + 1}</span>
+              <span class="badge-soft ${meta.cls}" style="font-size:10.5px;padding:1px 6px;">${meta.icon} ${meta.label}</span>
+            </div>
+            ${loopIn ? '<span class="badge-soft badge-amber" style="font-size:10px;padding:1px 6px;">↩ 返修回环</span>' : ''}
+          </div>
+          <div class="wfl-cnode-title">${esc(st.title)}</div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="wfl-owner-pill" style="background:${pal.bg};color:${pal.text};border-color:${pal.border};">${esc(pal.icon)} ${esc(st.owner_name || st.actor_alias)}</span>
+            ${modObj ? `<span style="font-size:11px;color:var(--accent);">${esc(modObj.icon)} ${esc(modObj.name)}</span>` : ''}
+          </div>
+          ${sks.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">${sks.map((sk) => `<span class="badge-soft" style="font-size:10px;padding:1px 5px;">${esc(sk)}</span>`).join('')}</div>` : ''}
+        </button>
+      `;
+    }).join('');
+    layer.innerHTML = nodesHtml + lblsHtml.join('');
+    fitWflCanvas(true);
+  }
+
+  function renderWflDrawer(curWf) {
+    const dEl = document.getElementById('wflNodeDrawer');
+    if (!dEl) return;
+    const steps = (curWf && curWf.steps) || [];
+    if (!curWf || !state.wflDrawerOpen || !steps.length) {
+      dEl.classList.add('hidden');
+      dEl.innerHTML = '';
+      return;
+    }
+    const idx = Math.min(state.wflSelectedStepIdx, steps.length - 1);
+    const st = steps[idx];
+    const meta = _wflNodeMeta(st.node_type);
+    const pal = _wflOwnerPal(st.actor_alias || st.owner_name, st.node_type);
+    const edges = curWf.edges || [];
+    const byId = Object.fromEntries(steps.map((x, i) => [x.id, { ...x, _idx: i }]));
+    const inEdges = edges.filter((e) => e.to === st.id);
+    const outEdges = edges.filter((e) => e.from === st.id);
+    const emp = state.employees.find((e) => e.alias === st.actor_alias);
+    const modObj = st.module_id ? state.plugins.find((p) => p.id === st.module_id) : null;
+
+    dEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding-bottom:6px;border-bottom:1px solid var(--border);">
+        <span class="badge-soft ${meta.cls}">第 ${idx + 1} 步 · ${meta.icon} ${meta.label}</span>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.closeWflDrawer()">关闭 ✕</button>
+      </div>
+      <div>
+        <strong style="font-size:15px;">${esc(st.title)}</strong>
+        <div style="margin-top:6px;">
+          <span class="wfl-owner-pill" style="background:${pal.bg};color:${pal.text};border-color:${pal.border};">${esc(pal.icon)} ${esc(st.owner_name || st.actor_alias)}</span>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        ${emp ? `<button type="button" class="btn btn-sm btn-primary" onclick="AOC.openDmWith('${esc(emp.id)}')">💬 去私聊找 ${esc(emp.alias)}</button>` : ''}
+        ${modObj && modObj.enabled ? `<button type="button" class="btn btn-sm btn-tonal" onclick="AOC.switchTab('plugin','${esc(modObj.id)}')">${esc(modObj.icon)} 打开${esc(modObj.name)}</button>` : ''}
+      </div>
+      <div style="padding:8px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);font-size:12px;">
+        <div class="muted" style="font-size:11px;margin-bottom:2px;">📥 本步输入</div>
+        <div>${esc(st.inputs || '待定')}</div>
+      </div>
+      <div style="padding:8px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);font-size:12px;">
+        <div class="muted" style="font-size:11px;margin-bottom:2px;">📤 产出与交付物</div>
+        <div>${esc(st.outputs || '待定')}</div>
+      </div>
+      ${st.instructions ? `<div style="font-size:12px;color:var(--text-2);line-height:1.55;">📌 <strong>执行要点：</strong>${esc(st.instructions)}</div>` : ''}
+      ${(st.skill_names || []).length ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">${st.skill_names.map((s) => `<span class="badge-soft badge-blue">🛠️ ${esc(s)}</span>`).join('')}</div>` : ''}
+      <div style="border-top:1px dashed var(--hairline);padding-top:8px;font-size:11.5px;display:flex;flex-direction:column;gap:5px;">
+        <div><strong>上游来源 (${inEdges.length})：</strong>${inEdges.length ? inEdges.map((e) => {
+          const src = byId[e.from];
+          return `<div style="margin-top:3px;"><button type="button" class="btn btn-sm btn-tonal" style="height:24px;padding:0 8px;font-size:11px;" onclick="AOC.selectWflStep(${src ? src._idx : 0}, true)">${e.kind === 'loop' ? '↩' : '←'} #${src ? src._idx + 1 : '?'} ${esc(src ? src.title : e.from)}</button> ${e.label ? `<span class="muted">${esc(e.label)}</span>` : ''}</div>`;
+        }).join('') : '<span class="muted">流程起点</span>'}</div>
+        <div><strong>下游去向 (${outEdges.length})：</strong>${outEdges.length ? outEdges.map((e) => {
+          const dst = byId[e.to];
+          return `<div style="margin-top:3px;"><button type="button" class="btn btn-sm btn-tonal" style="height:24px;padding:0 8px;font-size:11px;" onclick="AOC.selectWflStep(${dst ? dst._idx : 0}, true)">${e.kind === 'loop' ? '↩' : '→'} #${dst ? dst._idx + 1 : '?'} ${esc(dst ? dst.title : e.to)}</button> ${e.label ? `<span class="muted">${esc(e.label)}</span>` : ''}</div>`;
+        }).join('') : '<span class="muted">流程终点</span>'}</div>
+      </div>
+    `;
+    dEl.classList.remove('hidden');
+  }
+
+  function selectWfl(wfId) {
+    state.wflSelectedId = wfId;
+    state.wflSelectedStepIdx = 0;
+    state.wflDrawerOpen = false;
+    state.wflSopEditing = false;
+    state.wflVersionOpen = false;
+    renderWorkflowsView();
+  }
+
+  function selectWflStep(idx, openDrawer = true) {
+    state.wflSelectedStepIdx = Number(idx || 0);
+    state.wflDrawerOpen = !!openDrawer;
+    const wf = state.workflows.find((w) => w.id === state.wflSelectedId);
+    renderWflDrawer(wf);
+    hoverWflEdge('');
+  }
+
+  function closeWflDrawer() {
+    state.wflDrawerOpen = false;
+    const dEl = document.getElementById('wflNodeDrawer');
+    if (dEl) dEl.classList.add('hidden');
+    hoverWflEdge('');
+  }
+
+  function setWflSubView(v) {
+    state.wflSubView = (v === 'sop' || v === 'runs') ? v : 'canvas';
+    state.wflSopEditing = false;
+    renderWorkflowsView();
+  }
+
+  function setWflDir(dir) {
+    state.wflLayoutDir = dir === 'DOWN' ? 'DOWN' : 'RIGHT';
+    renderWorkflowsView();
+  }
+
+  function toggleWflFullscreen() {
+    state.wflFullscreen = !state.wflFullscreen;
+    const sh = document.getElementById('wflCanvasShell');
+    if (sh) sh.classList.toggle('is-fullscreen', state.wflFullscreen);
+    const btn = document.getElementById('wflFullBtn');
+    if (btn) btn.textContent = state.wflFullscreen ? '✕ 退出全屏' : '⛶ 全屏';
+    setTimeout(() => fitWflCanvas(true), 60);
+  }
+
+  function toggleWflVersion() {
+    state.wflVersionOpen = !state.wflVersionOpen;
+    renderWorkflowsView();
+  }
+
+  function toggleWflSopEdit(on) {
+    state.wflSopEditing = !!on;
+    renderWorkflowsView();
+  }
+
+  async function saveWflSop(wfId) {
+    const md = document.getElementById('wflSopEditorTa')?.value || '';
+    const note = document.getElementById('wflSopNoteInp')?.value.trim() || '更新流程 SOP 手册';
+    const res = await api(`/api/workflows/${encodeURIComponent(wfId)}/sop`, {
+      method: 'POST',
+      body: { sop_markdown: md, change_note: note },
+    });
+    if (!res.ok) return toast(res.error || '保存失败');
+    state.wflSopEditing = false;
+    toast('SOP 手册已保存并实时注入数字员工上岗协议！');
+    await loadAllMeta();
+  }
+
+  function openCreateRunModal(wfId) {
+    const wf = state.workflows.find((w) => w.id === wfId);
+    if (!wf) return;
+    openModal(`
+      <h3 style="margin:0 0 6px;">📋 发起可追踪业务流转单：《${esc(wf.name)}》</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">系统会按流程快照依次流转每一步，到人工节点时等你点「放行」或「打回上游微调（自动沉淀经验）」。</p>
+      <form id="createWfRunForm" style="display:flex;flex-direction:column;gap:10px;">
+        <input id="cwrTitleInp" class="inp" placeholder="流转单标题（例：老王车改支架 12 月首批量产单）" required />
+        <textarea id="cwrNoteInp" class="textarea" rows="3" placeholder="补充本次具体需求、材料要求或背景..."></textarea>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">取消</button>
+          <button type="submit" class="btn btn-primary">🚀 发起流转单</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('createWfRunForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const title = document.getElementById('cwrTitleInp').value.trim();
+      const context_note = document.getElementById('cwrNoteInp').value.trim();
+      const res = await api('/api/workflow-runs', { method: 'POST', body: { workflow_id: wfId, title, context_note } });
+      if (!res.ok) return toast(res.error || '发起失败');
+      closeModal();
+      state.wflSubView = 'runs';
+      toast('流转单已启动！');
+      await loadAllMeta();
+    });
+  }
+
+  async function advanceWflRun(runId, action) {
+    let note = '';
+    if (action === 'reject') {
+      const inp = prompt('填写打回修改意见（会自动记入对应同事的工作经验本）：');
+      if (inp === null) return;
+      note = inp || '需按意见调整细节后重提交';
+    }
+    const res = await api(`/api/workflow-runs/${encodeURIComponent(runId)}/advance`, {
+      method: 'POST',
+      body: { action, note },
+    });
+    if (!res.ok) return toast(res.error || '操作失败');
+    toast(action === 'reject' ? '已打回上游微调，并沉淀避坑经验' : (res.run && res.run.status === 'completed' ? '🎉 整条流转单已完结！' : '已推进至下一步'));
+    await loadAllMeta();
+  }
+
   function renderWorkflowsView() {
     const root = document.getElementById('workflowsRoot');
     if (!root) return;
-    const modMap = {};
-    state.plugins.forEach((p) => { modMap[p.id] = p; });
+    const wfs = state.workflows || [];
+    if (!state.wflSelectedId || !wfs.some((w) => w.id === state.wflSelectedId)) {
+      state.wflSelectedId = wfs[0] ? wfs[0].id : '';
+      state.wflSelectedStepIdx = 0;
+    }
+    const curWf = wfs.find((w) => w.id === state.wflSelectedId) || wfs[0] || null;
+    const subV = state.wflSubView || 'canvas';
+    const runsForWf = curWf ? (state.workflowRuns || []).filter((r) => r.workflow_id === curWf.id) : [];
+
+    const stripHtml = `
+      <div class="wfl-strip">
+        ${wfs.map((w) => `
+          <button type="button" class="wfl-pill ${curWf && w.id === curWf.id ? 'is-active' : ''}" onclick="AOC.selectWfl('${esc(w.id)}')">
+            <span>${esc(w.icon || '🔀')}</span>
+            <span>${esc(w.name)}</span>
+            <span class="muted num" style="font-size:11px;">V${w.version || 1}</span>
+          </button>
+        `).join('')}
+      </div>
+    `;
+
+    let detailHtml = '<div class="bento-card muted">暂无成型工作流，可在下方用一句话新建。</div>';
+    if (curWf) {
+      const steps = curWf.steps || [];
+      const edges = curWf.edges || [];
+      const boundAliases = Array.from(new Set(steps.filter((s) => s.actor_type === 'agent').map((s) => s.actor_alias).filter(Boolean)));
+      const clogs = curWf.change_log || [];
+
+      let mainBodyHtml = '';
+      if (subV === 'canvas') {
+        const isDown = state.wflLayoutDir === 'DOWN';
+        mainBodyHtml = `
+          <div id="wflCanvasShell" class="wfl-canvas-shell ${state.wflFullscreen ? 'is-fullscreen' : ''}">
+            <div class="wfl-canvas-bar">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <span class="badge-soft badge-blue">🤖 数字员工</span>
+                <span class="badge-soft badge-amber">🟠 人工把关</span>
+                <span class="badge-soft badge-green">🛠️ 工具模块</span>
+                <span class="muted" style="font-size:11.5px;margin-left:4px;">━ 推进 · <strong style="color:#b45309;">┄ 返工循环</strong>（点击任意节点看输入/产出/交接）</span>
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="btn btn-sm ${!isDown ? 'btn-primary' : 'btn-tonal'}" style="height:26px;padding:0 8px;font-size:11.5px;" onclick="AOC.setWflDir('RIGHT')">横排 LR</button>
+                <button type="button" class="btn btn-sm ${isDown ? 'btn-primary' : 'btn-tonal'}" style="height:26px;padding:0 8px;font-size:11.5px;" onclick="AOC.setWflDir('DOWN')">竖排 TB</button>
+                <button type="button" class="btn btn-sm btn-tonal" style="height:26px;padding:0 8px;" onclick="AOC.zoomWfl(-0.15)">－</button>
+                <span id="wflZoomLbl" class="muted num" style="font-size:11.5px;min-width:38px;text-align:center;">100%</span>
+                <button type="button" class="btn btn-sm btn-tonal" style="height:26px;padding:0 8px;" onclick="AOC.zoomWfl(0.15)">＋</button>
+                <button type="button" class="btn btn-sm btn-tonal" style="height:26px;padding:0 8px;font-size:11.5px;" onclick="AOC.fitWflCanvas(true)">⊡ 适应</button>
+                <button id="wflFullBtn" type="button" class="btn btn-sm btn-tonal" style="height:26px;padding:0 8px;font-size:11.5px;" onclick="AOC.toggleWflFullscreen()">${state.wflFullscreen ? '✕ 退出全屏' : '⛶ 全屏'}</button>
+              </div>
+            </div>
+            <div id="wflCanvasViewport" class="wfl-canvas-viewport">
+              <div id="wflCanvasStage" class="wfl-canvas-stage">
+                <svg id="wflEdgeSvg" class="wfl-edge-svg"></svg>
+                <div id="wflNodeLayer" class="wfl-node-layer"></div>
+              </div>
+            </div>
+            <div id="wflNodeDrawer" class="wfl-drawer hidden"></div>
+          </div>
+        `;
+      } else if (subV === 'sop') {
+        if (state.wflSopEditing) {
+          mainBodyHtml = `
+            <div class="wfl-sop-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>✏️ 编辑《${esc(curWf.name)}》SOP 操作手册（保存后实时注入同事对话协议）</strong>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.toggleWflSopEdit(false)">取消</button>
+                  <button type="button" class="btn btn-sm btn-primary" onclick="AOC.saveWflSop('${esc(curWf.id)}')">保存手册并升版</button>
+                </div>
+              </div>
+              <input id="wflSopNoteInp" class="inp" placeholder="本次修改说明（例：补充报价含运费红线）" />
+              <textarea id="wflSopEditorTa" class="textarea" rows="12" style="font-family:var(--font-mono);font-size:12.5px;">${esc(curWf.sop_markdown || '')}</textarea>
+            </div>
+          `;
+        } else {
+          mainBodyHtml = `
+            <div class="wfl-sop-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--border);">
+                <div>
+                  <strong style="font-size:14px;">📄 流程详细操作手册（SOP）</strong>
+                  <span class="muted" style="font-size:12px;margin-left:8px;">与左侧点阵画布及数字同事对话协议实时同源</span>
+                </div>
+                <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.toggleWflSopEdit(true)">✏️ 编辑手册</button>
+              </div>
+              <div class="md-prose" style="font-size:13px;line-height:1.6;">${renderChatMarkdown(curWf.sop_markdown || curWf.summary || '')}</div>
+            </div>
+          `;
+        }
+      } else {
+        mainBodyHtml = `
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="muted" style="font-size:12.5px;">本流程共发起过 ${runsForWf.length} 条流转追踪单（支持人工放行与打回上游沉淀经验）</span>
+              <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openCreateRunModal('${esc(curWf.id)}')">+ 新建一条流转单</button>
+            </div>
+            ${runsForWf.length ? runsForWf.map((rn) => {
+              const curSt = rn.current_step;
+              const isDone = rn.status === 'completed' || rn.status === 'cancelled';
+              return `
+                <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--hairline);background:var(--bg);">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <div>
+                      <strong style="font-size:14px;">${esc(rn.title)}</strong>
+                      <span class="badge-soft ${rn.status === 'completed' ? 'badge-green' : (rn.status === 'waiting_approval' ? 'badge-amber' : 'badge-blue')}" style="margin-left:6px;">
+                        ${rn.status === 'completed' ? '✓ 已完结' : (rn.status === 'waiting_approval' ? '🟠 待你拍板放行' : (rn.status === 'cancelled' ? '已取消' : '⚡ 推进中'))}
+                      </span>
+                    </div>
+                    <span class="muted num" style="font-size:12px;">进度 ${rn.progress_pct}% · ${esc(rn.updated_at)}</span>
+                  </div>
+                  ${curSt && !isDone ? `<div style="margin-top:6px;font-size:12.5px;">当前节点：<strong>第 ${rn.current_step_index + 1} 步 · ${esc(curSt.title)}</strong>（${esc(curSt.owner_name || curSt.actor_alias)}）</div>` : ''}
+                  ${rn.context_note ? `<div class="muted" style="font-size:12px;margin-top:4px;">${esc(rn.context_note)}</div>` : ''}
+                  ${!isDone ? `
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                      <button type="button" class="btn btn-sm btn-primary" onclick="AOC.advanceWflRun('${esc(rn.id)}', '${curSt && curSt.node_type === 'human_approval' ? 'approve' : 'complete'}')">${curSt && curSt.node_type === 'human_approval' ? '✅ 拍板通过并放行' : '✓ 完成本步并推进'}</button>
+                      ${rn.current_step_index > 0 ? `<button type="button" class="btn btn-sm btn-danger" onclick="AOC.advanceWflRun('${esc(rn.id)}', 'reject')">↩ 打回上步微调</button>` : ''}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('') : '<div class="empty" style="padding:22px;">还没有运行中的流转单，点右上角发起第一条吧。</div>'}
+          </div>
+        `;
+      }
+
+      detailHtml = `
+        <div class="bento-card" data-wf-id="${esc(curWf.id)}" style="display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+            <div style="flex:1;min-width:240px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:20px;">${esc(curWf.icon || '🔀')}</span>
+                <strong style="font-size:17px;">《${esc(curWf.name)}》</strong>
+                <span class="badge-soft">${esc(curWf.category || '业务协作流')}</span>
+                <span class="badge-soft badge-blue num">V${curWf.version || 1} · ${steps.length}节点 / ${edges.length}连线</span>
+                ${curWf.has_loops ? '<span class="badge-soft badge-amber">🔄 含打回循环</span>' : ''}
+              </div>
+              <p class="muted" style="font-size:12.5px;margin:6px 0 4px;">${esc(curWf.summary)}</p>
+              ${curWf.trigger_hint ? `<div class="muted" style="font-size:12px;">💬 ${esc(curWf.trigger_hint)}</div>` : ''}
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openCreateRunModal('${esc(curWf.id)}')">📋 发起流转单</button>
+              <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openRunWorkflowModal('${esc(curWf.id)}')">▶ 群内一键派活</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.toggleWflVersion()">🕘 版本 (${clogs.length})</button>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="seg-group">
+              <button type="button" class="seg-btn ${subV === 'canvas' ? 'active' : ''}" onclick="AOC.setWflSubView('canvas')">🗺️ 点阵画布视图</button>
+              <button type="button" class="seg-btn ${subV === 'sop' ? 'active' : ''}" onclick="AOC.setWflSubView('sop')">📄 详细 SOP 手册</button>
+              <button type="button" class="seg-btn ${subV === 'runs' ? 'active' : ''}" onclick="AOC.setWflSubView('runs')">📋 业务流转单 (${runsForWf.length})</button>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+              <span class="muted" style="font-size:11.5px;">🤖 已注入协议：</span>
+              ${boundAliases.map((al) => {
+                const pal = _wflOwnerPal(al, 'agent');
+                return `<span class="wfl-owner-pill" style="background:${pal.bg};color:${pal.text};border-color:${pal.border};">${esc(pal.icon)} ${esc(al)}</span>`;
+              }).join('')}
+            </div>
+          </div>
+
+          ${state.wflVersionOpen ? `
+            <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);font-size:12px;">
+              <strong>🕘 《${esc(curWf.name)}》演进记录</strong>
+              ${clogs.length ? clogs.map((c) => `<div class="muted" style="margin-top:4px;"><strong>V${c.version}</strong> · ${esc(c.at)} · ${esc(c.by)}：${esc(c.note)}</div>`).join('') : '<div class="muted" style="margin-top:4px;">当前为初始出厂蓝图</div>'}
+            </div>
+          ` : ''}
+
+          ${mainBodyHtml}
+        </div>
+      `;
+    }
 
     root.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:14px;">
+        ${stripHtml}
+        ${detailHtml}
         <div class="bento-card" style="background:linear-gradient(135deg,#FFFFFF 0%,#F7F9FC 100%);">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
             <div>
-              <strong style="font-size:16px;">💬 对话式修改或新建工作流（自动找专人帮你改）</strong>
-              <div class="muted" style="font-size:12.5px;margin-top:2px;">不用画复杂连线图，直接在底下说“在某流程后面加一步谁干嘛”，或直接描述一条新流程。</div>
+              <strong style="font-size:15.5px;">🗣️ 对话式调整或新建工作流（自动同步画布、打回循环与同事协议）</strong>
+              <div class="muted" style="font-size:12.5px;margin-top:2px;">直接说“在某一步后面加一步谁干嘛”、“不通过时打回给谁重修”，或直接描述一条新流程。</div>
             </div>
-            <span class="badge-soft badge-blue num">共 ${state.workflows.length} 条成型工作流</span>
+            <span class="badge-soft badge-blue num">共 ${wfs.length} 条成型工作流</span>
           </div>
           <form id="wfChatEditForm" style="display:flex;flex-direction:column;gap:8px;">
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <select id="wfTargetSel" class="inp" style="width:240px;max-width:100%;">
                 <option value="">自动识别目标流程 / 新建流程</option>
-                ${state.workflows.map((w) => `<option value="${esc(w.id)}">${esc(w.icon)} ${esc(w.name)}</option>`).join('')}
+                ${wfs.map((w) => `<option value="${esc(w.id)}" ${curWf && w.id === curWf.id ? 'selected' : ''}>${esc(w.icon)} ${esc(w.name)}</option>`).join('')}
               </select>
-              <input id="wfChatEditInp" class="inp" style="flex:1;min-width:240px;" placeholder="说你想怎么调整流程，比如：在《3D打印改装件从核算到闲鱼上架》第3步后面加一步让阿图配两张封面" required />
+              <input id="wfChatEditInp" class="inp" style="flex:1;min-width:240px;" placeholder="说你想怎么调整流程，比如：审核不通过时打回给阿模重修" required />
               <button type="submit" class="btn btn-primary">✨ 交代调整</button>
             </div>
             <div class="quick-pills" style="margin-top:2px;">
               <button type="button" class="quick-pill" onclick="AOC.fillWfEdit('在《月度收支与邮箱账单关账流程》第2步后面加一步让阿秘把汇总表存进资料库')">+ 加一步归档资料库</button>
+              <button type="button" class="quick-pill" onclick="AOC.fillWfEdit('在当前流程加上审核不通过时打回给阿模重修循环')">+ 加打回重修循环</button>
               <button type="button" class="quick-pill" onclick="AOC.fillWfEdit('新建《客户定制急单处理流程》，先让阿闲确认车模参数，再让阿模排产打印，最后找我拍板')">+ 新建一条急单流程</button>
             </div>
           </form>
-          <div id="wfChatEditReply" class="hidden" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:#fff;border:1px solid var(--hairline);font-size:12.5px;white-space:pre-wrap;"></div>
+          <div id="wfChatEditReply" class="hidden md-prose" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:#fff;border:1px solid var(--hairline);font-size:12.5px;"></div>
         </div>
-
-        ${state.workflows.map((w) => `
-          <div class="wf-card" data-wf-id="${esc(w.id)}">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-              <div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <strong style="font-size:16.5px;">${esc(w.icon)} 《${esc(w.name)}》</strong>
-                  <span class="badge-soft badge-blue num">v${w.version || 1}</span>
-                  <span class="badge-soft num">已跑 ${w.run_count || 0} 次</span>
-                </div>
-                <p class="muted" style="font-size:12.5px;margin:4px 0 0;">${esc(w.summary)}</p>
-              </div>
-              <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openRunWorkflowModal('${esc(w.id)}')">▶ 按此流程派活</button>
-            </div>
-            <div class="wf-track">
-              ${(w.steps || []).map((st, idx) => {
-                const isH = st.actor_type === 'human';
-                const modObj = st.module_id ? modMap[st.module_id] : null;
-                return `
-                  ${idx > 0 ? '<div class="wf-arrow">→</div>' : ''}
-                  <div class="wf-step ${isH ? 'is-human' : ''}">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                      <span class="badge-soft ${isH ? 'badge-amber' : 'badge-blue'} num">第${st.step_no || idx + 1}步 · ${esc(st.actor_alias)}</span>
-                      ${isH ? '<span style="font-size:11px;color:var(--amber);font-weight:600;">拍板把关</span>' : ''}
-                    </div>
-                    <strong style="font-size:13px;margin-top:2px;">${esc(st.title)}</strong>
-                    ${st.skill_name ? `<div class="muted" style="font-size:11.5px;">🛠️ ${esc(st.skill_name)}</div>` : ''}
-                    ${modObj ? `<div style="font-size:11.5px;color:var(--accent);">${esc(modObj.icon)} ${esc(modObj.name)}</div>` : ''}
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          </div>
-        `).join('')}
       </div>
     `;
+
+    if (curWf && subV === 'canvas') {
+      _renderWflCanvas(curWf);
+      renderWflDrawer(curWf);
+    }
 
     const f = document.getElementById('wfChatEditForm');
     if (f) {
@@ -1930,11 +2644,13 @@
         });
         if (!res.ok) return toast(res.error || '调整失败');
         document.getElementById('wfChatEditInp').value = '';
+        if (res.workflow && res.workflow.id) state.wflSelectedId = res.workflow.id;
         toast(res.action === 'created' ? '已新建成型工作流' : '工作流已更新');
         await loadAllMeta();
         const box = document.getElementById('wfChatEditReply');
         if (box) {
-          box.textContent = res.reply_text || '已更新工作流';
+          const parsed = parseAgentBubbleDisplay(res.reply_text || '已更新工作流');
+          box.innerHTML = renderChatMarkdown(parsed.cleanText || '已更新工作流');
           box.classList.remove('hidden');
         }
       });
@@ -4253,6 +4969,20 @@
     deleteCapMemory,
     decideCapApproval,
     openWorkflowsTab,
+    selectWfl,
+    selectWflStep,
+    closeWflDrawer,
+    setWflSubView,
+    setWflDir,
+    zoomWfl,
+    fitWflCanvas,
+    toggleWflFullscreen,
+    hoverWflEdge,
+    toggleWflVersion,
+    toggleWflSopEdit,
+    saveWflSop,
+    openCreateRunModal,
+    advanceWflRun,
     fillWfEdit,
     openRunWorkflowModal,
     openWorkflowQuickPicker,
