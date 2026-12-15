@@ -2,7 +2,7 @@
   {
     "template_key": "core_ami",
     "boot_core": true,
-    "category": "核心中枢",
+    "category": "核心班底",
     "alias": "阿秘",
     "real_name": "秦秘",
     "title": "运营秘书 · 统筹中枢",
@@ -45,7 +45,7 @@
   {
     "template_key": "core_azhao",
     "boot_core": true,
-    "category": "核心中枢",
+    "category": "核心班底",
     "alias": "阿招",
     "real_name": "周招",
     "title": "人力总监 · 岗位治理",
@@ -88,7 +88,7 @@
   {
     "template_key": "core_atai",
     "boot_core": true,
-    "category": "核心中枢",
+    "category": "核心班底",
     "alias": "阿台",
     "real_name": "程台",
     "title": "工作台架构师 · FDE",

@@ -158,6 +158,7 @@ def main() -> None:
         market_only = [t for t in mkt["templates"] if not t.get("boot_core")]
         assert len(boot_only) == 4 and any(t["alias"] == "阿设" for t in boot_only)
         assert len(market_only) == 12 and any(t["alias"] == "阿鸿" for t in market_only)
+        assert len({t["category"] for t in mkt["templates"]}) == 5, "Expected exactly 5 functional zones"
         assert all(len(t.get("plain_memories") or []) >= 1 for t in mkt["templates"])
         print("[PASS] Talent market contains 4 boot_core (with 阿设) + 12 market templates across 5 zones (with 阿鸿)")
 
