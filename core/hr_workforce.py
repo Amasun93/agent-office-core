@@ -160,6 +160,8 @@ def _install_employee_from_template(
         )
         conn.commit()
         emp = _emp_public(conn, conn.execute("SELECT * FROM digital_employees WHERE id = ?", (existing["id"],)).fetchone())
+        from core import org_capabilities
+        org_capabilities.sync_employee_default_skills(conn, emp)
         if post_welcome:
             _emit_onboarding_welcome(conn, emp, actor_username=actor_username)
         return {"ok": True, "reactivated": True, "employee": emp}
@@ -226,6 +228,8 @@ def _install_employee_from_template(
 
     row = conn.execute("SELECT * FROM digital_employees WHERE id = ?", (aid,)).fetchone()
     emp = _emp_public(conn, row)
+    from core import org_capabilities
+    org_capabilities.sync_employee_default_skills(conn, emp)
     if post_welcome:
         _emit_onboarding_welcome(conn, emp, actor_username=actor_username)
     return {"ok": True, "employee": emp}
@@ -798,6 +802,59 @@ def route_task(conn: sqlite3.Connection, task_text: str) -> dict[str, Any]:
         "matched_keywords": matched_kws,
         "fallback_to_secretary": best_score == 0,
     }
+
+
+def route_best_specialist(
+    conn: sqlite3.Connection,
+    task_text: str,
+    *,
+    allow_auto_onboard: bool = False,
+    actor_username: str = "admin",
+) -> dict[str, Any]:
+    """Match the best specialist across active staff, optionally auto-onboarding from the market if unhired."""
+    res = route_task(conn, task_text)
+    if not allow_auto_onboard:
+        return res
+
+    cur_emp = res.get("employee")
+    cur_score = int(res.get("score") or 0)
+    if cur_emp and cur_emp["alias"] != "阿秘" and cur_score >= 2:
+        return res
+
+    text = str(task_text or "").lower()
+    active_aliases = {e["alias"] for e in list_employees(conn, include_archived=False)}
+    best_tpl = None
+    best_tpl_score = 0
+    best_tpl_hits: list[str] = []
+    for tpl in load_market_catalog():
+        if tpl["alias"] in active_aliases:
+            continue
+        sc = 0
+        hits: list[str] = []
+        if tpl["alias"].lower() in text:
+            sc += 10
+            hits.append(tpl["alias"])
+        for kw in tpl.get("route_keywords") or []:
+            k = str(kw).strip().lower()
+            if k and k in text:
+                sc += 3 if len(k) >= 3 else 2
+                hits.append(str(kw))
+        if sc > best_tpl_score:
+            best_tpl_score = sc
+            best_tpl = tpl
+            best_tpl_hits = hits
+
+    if best_tpl and best_tpl_score > cur_score and best_tpl_score >= 2:
+        ob = onboard_from_market(conn, best_tpl["template_key"], actor_username=actor_username)
+        if ob.get("ok") and ob.get("employee"):
+            return {
+                "employee": ob["employee"],
+                "score": best_tpl_score,
+                "matched_keywords": best_tpl_hits,
+                "fallback_to_secretary": False,
+                "auto_onboarded": True,
+            }
+    return res
 
 
 def _emp_public(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:

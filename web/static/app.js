@@ -10,6 +10,15 @@
     activeRoomId: 'grp:all-team',
     tickets: [],
     plugins: [],
+    departments: [],
+    officeTree: [],
+    workflows: [],
+    storeFilter: 'all',
+    capEmpId: '',
+    capData: null,
+    _recEmpId: '',
+    appVersion: 'v2.3.0',
+    latestVersion: 'v2.3.0',
     llmConfig: null,
     officeSnap: null,
     officeStage: null,
@@ -21,7 +30,7 @@
     wizardStep: 1,
     wizardAutoShown: false,
     wizardSelectedTemplates: new Set(),
-    wizardSelectedPlugins: new Set(['meeting_notes', 'easy_ledger']),
+    wizardSelectedPlugins: new Set(),
     chatDraftObj: null,
   };
 
@@ -121,7 +130,7 @@
       }
     });
 
-    // Home ask (Enter sends, Shift+Enter newline, auto-resize)
+    // Home ask (Enter sends, Shift+Enter newline, auto-resize, universal auto-routing by default)
     const homeInp = document.getElementById('homeAskInput');
     homeInp.addEventListener('input', () => {
       homeInp.style.height = 'auto';
@@ -130,11 +139,27 @@
     homeInp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        sendHomeAsk(false);
+        sendHomeAsk(true);
       }
     });
-    document.getElementById('homeAskBtn').addEventListener('click', () => sendHomeAsk(false));
-    document.getElementById('homeRouteBtn').addEventListener('click', () => sendHomeAsk(true));
+    document.getElementById('homeAskBtn').addEventListener('click', () => sendHomeAsk(true));
+    document.getElementById('homeRouteBtn').addEventListener('click', openWorkflowQuickPicker);
+
+    // Global Ctrl+K / Cmd+K & Escape
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openCmdPalette();
+      } else if (e.key === 'Escape') {
+        const cp = document.getElementById('cmdPaletteBackdrop');
+        if (cp && !cp.classList.contains('hidden')) closeCmdPalette();
+        else closeModal();
+      }
+    });
+    const cmdInp = document.getElementById('cmdPaletteInput');
+    if (cmdInp) {
+      cmdInp.addEventListener('input', () => runCmdSearch(cmdInp.value));
+    }
 
     // Chatroom sub tabs
     document.querySelectorAll('#chatSubSeg .seg-btn').forEach((b) => {
@@ -178,14 +203,17 @@
       refreshOfficeSnapshot();
     });
 
-    // Workforce sub seg
+    // Workforce sub seg (Capabilities / Formed Workflows / Quick Recruit)
     document.querySelectorAll('#wfSubSeg .seg-btn').forEach((b) => {
       b.addEventListener('click', () => {
         document.querySelectorAll('#wfSubSeg .seg-btn').forEach((x) => x.classList.remove('active'));
         b.classList.add('active');
-        document.getElementById('wfMarketPane').classList.toggle('hidden', b.dataset.sub !== 'market');
-        document.getElementById('wfRosterPane').classList.toggle('hidden', b.dataset.sub !== 'roster');
-        document.getElementById('wfRecruitPane').classList.toggle('hidden', b.dataset.sub !== 'recruit');
+        const sub = b.dataset.sub;
+        document.getElementById('wfCapabilitiesPane').classList.toggle('hidden', sub !== 'capabilities');
+        document.getElementById('wfWorkflowsPane').classList.toggle('hidden', sub !== 'workflows');
+        document.getElementById('wfRecruitPane').classList.toggle('hidden', sub !== 'recruit');
+        if (sub === 'capabilities') renderCapabilitiesHub();
+        if (sub === 'workflows') renderWorkflowsView();
       });
     });
 
@@ -209,6 +237,10 @@
     if (mcpEl) mcpEl.textContent = `POST ${location.origin}/mcp`;
 
     await loadAllMeta();
+    if (localStorage.getItem('aoc_side_collapsed') === '1') {
+      document.body.classList.add('side-collapsed');
+    }
+    applyNavPrefs();
     startHomeSloganTyping(false);
     if (
       state.settings.onboarding_completed !== '1' &&
@@ -236,21 +268,42 @@
       state.settings = boot.settings || {};
       state.employees = boot.employees || [];
       state.market = boot.market || [];
+      state.departments = boot.departments || [];
+      state.officeTree = boot.office_tree || [];
+      state.workflows = boot.workflows || [];
+      state.appVersion = boot.app_version || 'v2.4.0';
+      state.latestVersion = boot.latest_version || state.appVersion;
       state.officeSnap = boot.office || null;
       state.onboardingProgress = boot.onboarding_progress || null;
+      const guideDone = state.settings.onboarding_completed === '1' || (state.onboardingProgress && state.onboardingProgress.done_count >= 4);
+      const guideBtn = document.getElementById('openGuideBtn');
+      if (guideBtn) guideBtn.classList.toggle('hidden', !!guideDone);
       if (boot.plugins) state.plugins = boot.plugins;
+      if (!state.capEmpId && state.employees.length) state.capEmpId = state.employees[0].id;
 
       const sname = state.settings.studio_name || '我的数字工作室';
       document.getElementById('sideStudioName').textContent = sname;
       document.title = `${sname} · AgentOffice Core`;
       document.getElementById('navEmpCntBadge').textContent = String(state.employees.length);
+      const wfB = document.getElementById('navWfBadge');
+      if (wfB) wfB.textContent = `${state.workflows.length}流程`;
+      const verTag = document.getElementById('verSideTag');
+      if (verTag) verTag.textContent = state.latestVersion;
+      const verSub = document.getElementById('sideVersionSub');
+      if (verSub) verSub.textContent = `数字员工办公室 ${state.appVersion}`;
+      const seenVer = localStorage.getItem('aoc_seen_ver') || '';
+      const dotEl = document.getElementById('verUnreadDot');
+      if (dotEl) dotEl.classList.toggle('hidden', seenVer === state.latestVersion);
+
       document.getElementById('kpiEmpCount').textContent = String(state.employees.length);
       document.getElementById('kpiTicketCount').textContent = String((boot.office && boot.office.stats && boot.office.stats.awaiting_tickets) || 0);
       document.getElementById('kpiMemoryCount').textContent = String((boot.office && boot.office.stats && boot.office.stats.total_memories) || 0);
 
       renderOnboardingCard();
-      renderMarket();
-      renderRoster();
+      if (state.currentTab === 'workforce') {
+        renderCapabilitiesHub();
+        renderWorkflowsView();
+      }
     }
     if (pluginsRes.ok) {
       state.plugins = pluginsRes.plugins || [];
@@ -268,22 +321,79 @@
     }
   }
 
+  function _getOpenOfficeGroups() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('aoc_open_offices') || '{}');
+      return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function toggleOfficeNavGroup(suiteId) {
+    const map = _getOpenOfficeGroups();
+    const wrap = document.querySelector(`.nav-sub-wrap[data-office-wrap="${suiteId}"]`);
+    const tog = document.querySelector(`.nav-group-toggle[data-office-id="${suiteId}"]`);
+    const currentlyOpen = wrap ? !wrap.classList.contains('is-collapsed') : true;
+    const nextOpen = !currentlyOpen;
+    map[suiteId] = nextOpen;
+    try { localStorage.setItem('aoc_open_offices', JSON.stringify(map)); } catch {}
+    if (wrap) wrap.classList.toggle('is-collapsed', !nextOpen);
+    if (tog) tog.classList.toggle('is-open', nextOpen);
+  }
+
   function renderPluginNav() {
-    const enabled = state.plugins.filter((p) => p.enabled);
     const slot = document.getElementById('pluginNavSlot');
-    slot.innerHTML = enabled.map((p) => `
-      <button class="nav-btn ${state.currentTab === 'plugin:' + p.id ? 'active' : ''}" data-plugin="${esc(p.id)}">
-        <span class="nav-main"><span>${esc(p.icon)}</span><span class="nav-lbl">${esc(p.name)}</span></span>
-      </button>
-    `).join('');
-    slot.querySelectorAll('[data-plugin]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.getElementById('sidebar').classList.remove('is-open');
-        switchTab('plugin', btn.dataset.plugin);
+    if (!slot) return;
+    const tree = state.officeTree || [];
+    if (!tree.length) {
+      slot.innerHTML = `
+        <button type="button" class="nav-btn" onclick="AOC.switchTab('plugins')" title="还没有配置办公室，去部门市场挑一位同事配好工具吧">
+          <span class="nav-main"><span>➕</span><span class="nav-lbl muted">去部门市场配办公室</span></span>
+        </button>
+      `;
+    } else {
+      const openMap = _getOpenOfficeGroups();
+      slot.innerHTML = tree.map((room) => {
+        const hasActiveChild = (room.modules || []).some((m) => state.currentTab === 'plugin:' + m.id);
+        const isOpen = openMap[room.id] !== false || hasActiveChild;
+        const empCnt = (room.employees || []).length;
+        return `
+          <div class="office-nav-group">
+            <button type="button" class="nav-group-toggle ${isOpen ? 'is-open' : ''}" data-office-id="${esc(room.id)}" onclick="AOC.toggleOfficeNavGroup('${esc(room.id)}')">
+              <span class="nav-group-main">
+                <span>${esc(room.icon)}</span>
+                <span class="nav-lbl">${esc(room.name)}</span>
+              </span>
+              <span class="nav-group-right">
+                <span class="nav-pill num">${(room.modules || []).length}项</span>
+                <span class="nav-group-chevron">▸</span>
+              </span>
+            </button>
+            <div class="nav-sub-wrap ${isOpen ? '' : 'is-collapsed'}" data-office-wrap="${esc(room.id)}">
+              ${(room.modules || []).map((m) => `
+                <button type="button" class="nav-btn is-sub ${state.currentTab === 'plugin:' + m.id ? 'active' : ''}" data-plugin="${esc(m.id)}">
+                  <span class="nav-main"><span>${esc(m.icon)}</span><span class="nav-lbl">${esc(m.name)}</span></span>
+                </button>
+              `).join('')}
+              ${empCnt ? `
+                <button type="button" class="nav-btn is-sub" onclick="AOC.openCapabilityFor('${esc(room.first_agent_id)}')">
+                  <span class="nav-main"><span>👥</span><span class="nav-lbl">本室同事 (${empCnt}人)</span></span>
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+      slot.querySelectorAll('[data-plugin]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.getElementById('sidebar').classList.remove('is-open');
+          switchTab('plugin', btn.dataset.plugin);
+        });
       });
-    });
+    }
     const badge = document.getElementById('navPluginsBadge');
-    if (badge) badge.textContent = `${state.plugins.length}款`;
+    if (badge) badge.textContent = tree.length ? `${tree.length}间已开` : '招人·配室';
   }
 
   async function switchTab(tab, pluginId = '') {
@@ -300,8 +410,8 @@
       home: '✦ 首页 · 对话中枢',
       chatroom: '💬 消息与跨岗交接',
       office: '🏢 赛博办公室',
-      workforce: '👥 团队与人才市场（5大功能区）',
-      plugins: '🧩 插件市场（按需一键开启）',
+      workforce: '🧬 团队能力与工作流',
+      plugins: '🏬 部门与人才市场',
       settings: '⚙️ 系统与 AI 设置',
     };
     const pObj = state.plugins.find((x) => x.id === pluginId);
@@ -316,6 +426,9 @@
     } else if (tab === 'office') {
       await refreshOfficeSnapshot();
       ensureOfficeStage();
+    } else if (tab === 'workforce') {
+      await renderCapabilitiesHub();
+      renderWorkflowsView();
     } else if (tab === 'plugins') {
       renderPluginMarket();
     } else if (tab === 'settings') {
@@ -352,10 +465,144 @@
     }
   }
 
+  async function mountCustomModule(root, pObj) {
+    const pid = pObj.id;
+    const tpl = pObj.template_type || 'table';
+    const fields = Array.isArray(pObj.fields) ? pObj.fields : [];
+
+    async function refresh() {
+      const res = await api(`/api/ext/${encodeURIComponent(pid)}/items`);
+      const items = (res && res.items) || [];
+      const hdrHtml = `
+        <div class="bento-card" style="margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div>
+              <strong style="font-size:17px;">${esc(pObj.icon)} ${esc(pObj.name)}</strong>
+              <div class="muted" style="font-size:12.5px;margin-top:2px;">${esc(pObj.description || '零代码自建工作模块')}</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="badge-soft badge-purple">自建·${tpl === 'kanban' ? '看板' : (tpl === 'embed' ? '外嵌网页' : '台账表')}</span>
+              <button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.deleteCustomModule('${esc(pid)}')">删除模块</button>
+            </div>
+          </div>
+          ${tpl !== 'embed' ? `
+            <form id="cmodAddForm" style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+              <input id="cmodTitleInp" class="inp" style="flex:2;min-width:180px;" placeholder="新增一条事项标题..." required />
+              ${fields.slice(0, 2).map((f) => `<input class="inp cmod-extra-inp" data-fkey="${esc(f.key)}" style="flex:1;min-width:120px;" placeholder="${esc(f.label)}（选填）" />`).join('')}
+              <button type="submit" class="btn btn-primary btn-sm">+ 添加</button>
+            </form>
+          ` : ''}
+        </div>
+      `;
+
+      let bodyHtml = '';
+      if (tpl === 'embed') {
+        const u = pObj.external_url || '';
+        bodyHtml = u
+          ? `<div class="bento-card" style="padding:0;overflow:hidden;">
+               <div style="padding:10px 14px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+                 <span class="muted" style="font-size:12px;word-break:break-all;">${esc(u)}</span>
+                 <a href="${esc(u)}" target="_blank" rel="noopener" class="btn btn-sm btn-tonal">新窗口打开 ↗</a>
+               </div>
+               <iframe src="${esc(u)}" style="width:100%;height:560px;border:0;background:#fff;"></iframe>
+             </div>`
+          : '<div class="bento-card muted">暂无配置外嵌网址。</div>';
+      } else if (tpl === 'kanban') {
+        const cols = [
+          { id: 'todo', label: '📌 待处理', next: 'doing', nextLbl: '开始推进 →' },
+          { id: 'doing', label: '⚡ 进行中', next: 'done', nextLbl: '标为完成 ✓' },
+          { id: 'done', label: '✅ 已完成', next: 'todo', nextLbl: '重开' },
+        ];
+        bodyHtml = `
+          <div class="cmod-kanban-grid">
+            ${cols.map((c) => {
+              const list = items.filter((it) => it.status === c.id);
+              return `
+                <div class="cmod-col">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <strong style="font-size:13.5px;">${c.label}</strong>
+                    <span class="badge-soft num">${list.length}</span>
+                  </div>
+                  ${list.length ? list.map((it) => `
+                    <div class="bento-card" style="padding:10px 12px;">
+                      <div style="font-weight:600;font-size:13.5px;">${esc(it.title)}</div>
+                      <div class="muted" style="font-size:11.5px;margin-top:4px;">${fields.map((f) => (it.fields && it.fields[f.key]) ? `${esc(f.label)}：${esc(it.fields[f.key])}` : '').filter(Boolean).join(' · ') || esc(it.created_at.slice(0, 10))}</div>
+                      <div style="display:flex;justify-content:space-between;gap:6px;margin-top:8px;">
+                        <button type="button" class="btn btn-sm btn-tonal cmod-move-btn" data-id="${esc(it.id)}" data-st="${c.next}">${c.nextLbl}</button>
+                        <button type="button" class="btn btn-sm btn-ghost cmod-del-btn" data-id="${esc(it.id)}" style="color:var(--red);">删</button>
+                      </div>
+                    </div>
+                  `).join('') : '<div class="muted" style="font-size:12px;padding:12px 0;">空</div>'}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      } else {
+        bodyHtml = `
+          <div class="bento-card">
+            ${items.length ? items.map((it) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 4px;border-bottom:1px solid var(--border);flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+                  <input type="checkbox" class="cmod-chk" data-id="${esc(it.id)}" data-cur="${esc(it.status)}" ${it.status === 'done' ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer;" />
+                  <div style="min-width:0;">
+                    <div style="font-weight:600;${it.status === 'done' ? 'text-decoration:line-through;opacity:0.6;' : ''}">${esc(it.title)}</div>
+                    <div class="muted" style="font-size:12px;">${fields.map((f) => (it.fields && it.fields[f.key]) ? `${esc(f.label)}：${esc(it.fields[f.key])}` : '').filter(Boolean).join(' · ') || esc(it.created_at)}</div>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-sm btn-ghost cmod-del-btn" data-id="${esc(it.id)}" style="color:var(--red);">删除</button>
+              </div>
+            `).join('') : '<div class="empty" style="padding:24px;">还没有记录，在上方输入第一条吧。</div>'}
+          </div>
+        `;
+      }
+      root.innerHTML = hdrHtml + bodyHtml;
+
+      root.querySelector('#cmodAddForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const title = root.querySelector('#cmodTitleInp').value.trim();
+        if (!title) return;
+        const fieldsVal = {};
+        root.querySelectorAll('.cmod-extra-inp').forEach((inp) => {
+          if (inp.value.trim()) fieldsVal[inp.dataset.fkey] = inp.value.trim();
+        });
+        await api(`/api/ext/${encodeURIComponent(pid)}/quick`, { method: 'POST', body: { title, fields: fieldsVal } });
+        refresh();
+      });
+      root.querySelectorAll('.cmod-move-btn').forEach((b) => {
+        b.addEventListener('click', async () => {
+          await api(`/api/ext/${encodeURIComponent(pid)}/save`, { method: 'POST', body: { id: b.dataset.id, status: b.dataset.st } });
+          refresh();
+        });
+      });
+      root.querySelectorAll('.cmod-chk').forEach((chk) => {
+        chk.addEventListener('change', async () => {
+          const nxt = chk.dataset.cur === 'done' ? 'todo' : 'done';
+          await api(`/api/ext/${encodeURIComponent(pid)}/save`, { method: 'POST', body: { id: chk.dataset.id, status: nxt } });
+          refresh();
+        });
+      });
+      root.querySelectorAll('.cmod-del-btn').forEach((b) => {
+        b.addEventListener('click', async () => {
+          await api(`/api/ext/${encodeURIComponent(pid)}/delete`, { method: 'POST', body: { id: b.dataset.id } });
+          refresh();
+        });
+      });
+    }
+    await refresh();
+  }
+
   async function mountPlugin(pluginId) {
     const root = document.getElementById('pluginMountRoot');
     const pObj = state.plugins.find((x) => x.id === pluginId);
-    if (!pObj || !pObj.has_panel) {
+    if (!pObj) {
+      root.innerHTML = '<div class="bento-card">该插件暂不可用。</div>';
+      return;
+    }
+    if (pObj.is_custom) {
+      return await mountCustomModule(root, pObj);
+    }
+    if (!pObj.has_panel) {
       root.innerHTML = '<div class="bento-card">该插件暂无界面。</div>';
       return;
     }
@@ -376,60 +623,216 @@
   function renderPluginMarket() {
     const root = document.getElementById('pluginMarketRoot');
     if (!root) return;
+    const f = state.storeFilter || 'all';
     const cats = Array.from(new Set(state.plugins.map((p) => p.category || '效率与日常')));
+    const mktCats = Array.from(new Set(state.market.map((x) => x.category)));
+
+    const suitesHtml = (f === 'all' || f === 'suites') ? `
+      <div style="margin-bottom:20px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:16px;">🏢 专职办公室样板间（开张一间，左侧栏自动长出这间办公室和二级工具）</strong>
+            <div class="muted" style="font-size:12.5px;">默认不强塞预制办公室；需要哪一块业务，再在这里一键开张对应办公室。</div>
+          </div>
+          <span class="badge-soft badge-blue num">${(state.officeTree || []).length} / ${state.departments.length} 间已进左栏</span>
+        </div>
+        <div class="suites-grid">
+          ${state.departments.map((d) => `
+            <div class="suite-card ${d.is_opened ? 'is-ready' : ''}">
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+                  <div>
+                    <strong style="font-size:16px;">${esc(d.icon)} ${esc(d.name)}</strong>
+                    <div class="muted" style="font-size:12.5px;margin-top:3px;">${esc(d.tagline)}</div>
+                  </div>
+                  <span class="badge-soft ${d.is_opened ? 'badge-green' : 'badge-blue'} num">
+                    ${d.is_opened ? '✓ 已开张' : `${d.hired_count}/${d.total_employees}人 · ${d.modules_enabled_count}/${d.total_modules}配置`}
+                  </span>
+                </div>
+
+                <div style="margin-top:12px;">
+                  <div class="suite-row-lbl">👤 坐镇员工（单请员工时也会提示配齐这间办公室）</div>
+                  <div class="suite-pills">
+                    ${(d.employees_detail || []).map((em) => `
+                      <button type="button" class="suite-chip ${em.onboarded ? 'is-on' : ''}" onclick="${em.onboarded ? `AOC.openCapabilityFor('${esc(em.agent_id)}')` : `AOC.onboardMarket('${esc(em.template_key)}')`}">
+                        <span>${esc(em.badge_icon)} ${esc(em.alias)}</span>
+                        <span>${em.onboarded ? '在岗' : '+请上岗'}</span>
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+
+                <div style="margin-top:10px;">
+                  <div class="suite-row-lbl">🛋️ 办公室配置（二级子菜单工具）</div>
+                  <div class="suite-pills">
+                    ${(d.modules_detail || []).map((pm) => `
+                      <button type="button" class="suite-chip ${pm.enabled ? 'is-on' : ''}" onclick="${pm.enabled ? `AOC.switchTab('plugin','${esc(pm.id)}')` : `AOC.togglePlugin('${esc(pm.id)}', true)`}">
+                        <span>${esc(pm.icon)} ${esc(pm.name)}</span>
+                        <span>${pm.enabled ? '已配' : '+配进办公室'}</span>
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+
+                ${(d.workflows_detail || []).length ? `
+                  <div style="margin-top:10px;">
+                    <div class="suite-row-lbl">🔀 成型办事流程</div>
+                    <div class="suite-pills">
+                      ${d.workflows_detail.map((w) => `
+                        <button type="button" class="suite-chip" onclick="AOC.openWorkflowsTab('${esc(w.id)}')">
+                          <span>${esc(w.icon)} 《${esc(w.name)}》</span>
+                          <span class="muted num">${w.step_count}步</span>
+                        </button>
+                      `).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+
+              <div style="display:flex;gap:8px;padding-top:8px;border-top:1px solid var(--border);flex-wrap:wrap;">
+                ${d.is_opened
+                  ? `<button type="button" class="btn btn-sm btn-tonal" style="flex:1;" onclick="AOC.openWorkflowsTab('')">✓ 已显示在左栏 · 看技能流程</button>
+                     <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.deactivateDepartment('${esc(d.id)}')">收起办公室</button>`
+                  : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.activateDepartment('${esc(d.id)}')">⚡ 开张「${esc(d.name)}」</button>`}
+                ${d.is_custom ? `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.deleteCustomSuite('${esc(d.id)}')">删除</button>` : ''}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    const modulesHtml = (f === 'all' || f === 'modules') ? `
+      <div style="margin-bottom:20px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:16px;">🛋️ 单项办公室配置（9 种工具随开随用，自动归入对应办公室）</strong>
+            <div class="muted" style="font-size:12.5px;">开启后自动长在左侧「办公室配置」对应的房间下面，不用就随时收起。</div>
+          </div>
+          <span class="badge-soft badge-blue num">已开启 ${state.plugins.filter((p) => p.enabled).length} / ${state.plugins.length} 项</span>
+        </div>
+        ${cats.map((cat) => {
+          const items = state.plugins.filter((p) => (p.category || '效率与日常') === cat);
+          return `
+            <div style="margin-bottom:14px;">
+              <div class="muted" style="font-weight:700;font-size:13px;margin-bottom:8px;">${esc(cat)}</div>
+              <div class="cards-grid-3">
+                ${items.map((p) => {
+                  const paired = (p.paired_agents || []).map((al) => {
+                    const emp = state.employees.find((e) => e.alias === al);
+                    return emp
+                      ? `<button type="button" class="suite-chip is-on" style="padding:1px 7px;font-size:11px;" onclick="AOC.openCapabilityFor('${esc(emp.id)}')">${esc(al)} 在岗</button>`
+                      : `<button type="button" class="suite-chip" style="padding:1px 7px;font-size:11px;" onclick="AOC.onboardMarketByAlias('${esc(al)}')">+ 请${esc(al)}</button>`;
+                  }).join(' ');
+                  return `
+                    <div class="bento-card" style="display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+                      <div>
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                          <strong style="font-size:15.5px;">${esc(p.icon)} ${esc(p.name)}</strong>
+                          <span class="badge-soft ${p.enabled ? 'badge-green' : ''}">${p.enabled ? '已开启' : '未开启'}</span>
+                        </div>
+                        <p class="muted" style="font-size:12.5px;margin:8px 0;">${esc(p.description)}</p>
+                        ${p.live_summary ? `<div style="font-size:12px;padding:6px 8px;border-radius:8px;background:var(--bg);margin-bottom:6px;">${esc(p.live_summary)}</div>` : ''}
+                        ${p.quick_example ? `<div class="muted" style="font-size:11.5px;">💬 直接说：“${esc(p.quick_example)}”</div>` : ''}
+                        ${paired ? `<div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;font-size:11.5px;">搭档：${paired}</div>` : ''}
+                      </div>
+                      <div style="display:flex;gap:8px;">
+                        ${p.enabled
+                          ? `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.switchTab('plugin','${esc(p.id)}')">打开使用 →</button>
+                             <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.togglePlugin('${esc(p.id)}', false)">收起</button>`
+                          : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.togglePlugin('${esc(p.id)}', true)">⚡ 开启模块</button>`}
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : '';
+
+    const peopleHtml = (f === 'all' || f === 'people') ? `
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:16px;">👤 16 位专职数字员工单人招用（按 5 大功能区）</strong>
+            <div class="muted" style="font-size:12.5px;">单请任意员工上岗时，系统会自动推荐并可一键开启他配套的工作模块。</div>
+          </div>
+          <span class="badge-soft num">已上岗 ${state.employees.length} 位</span>
+        </div>
+        ${mktCats.map((cat) => {
+          const group = state.market.filter((t) => t.category === cat);
+          if (!group.length) return '';
+          const head = group[0];
+          const unHired = group.filter((t) => !t.boot_core && !t.onboarded);
+          return `
+            <div class="bento-card" style="margin-bottom:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+                <div>
+                  <strong style="font-size:15px;">${esc(head.zone_icon || '✨')} ${esc(cat)}</strong>
+                  <div class="muted" style="font-size:12px;">${esc(head.zone_desc || '')}</div>
+                </div>
+                ${unHired.length
+                  ? `<button type="button" class="btn btn-sm btn-primary" onclick="AOC.onboardBatchZone('${esc(cat)}')">⚡ 一键配齐本区 (${unHired.length}人)</button>`
+                  : '<span class="badge-soft badge-green">本区已配齐</span>'}
+              </div>
+              <div class="cards-grid-3">
+                ${group.map((t) => `
+                  <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--hairline);background:var(--bg);display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
+                    <div>
+                      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+                        <div>
+                          <strong style="font-size:14.5px;">${esc(t.badge_icon)} ${esc(t.alias)}（${esc(t.real_name)}）</strong>
+                          <div style="font-size:12px;color:var(--accent);font-weight:600;margin-top:2px;">${esc(t.title)}</div>
+                        </div>
+                        <span class="badge-soft ${t.onboarded ? 'badge-green' : ''}">${t.boot_core ? '出厂自带' : (t.onboarded ? '✓ 在岗' : '可上岗')}</span>
+                      </div>
+                      <p class="muted" style="font-size:12px;margin:6px 0 2px;">${esc(t.tagline)}</p>
+                    </div>
+                    <div style="display:flex;gap:6px;">
+                      ${t.onboarded
+                        ? `<button type="button" class="btn btn-sm btn-tonal" style="flex:1;" onclick="AOC.openCapabilityFor('${esc((state.employees.find((x) => x.alias === t.alias) || {}).id || '')}')">🧬 看技能与经验</button>`
+                        : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.onboardMarket('${esc(t.template_key)}')">⚡ 一键上岗</button>`}
+                      <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.previewMarketTemplate('${esc(t.template_key)}')">详情</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : '';
 
     root.innerHTML = `
       <div class="bento-card" style="margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
           <div>
-            <h2 style="margin:0;font-size:17px;">🧩 工作台插件市场（出厂全离线内置，一键即用）</h2>
-            <p class="muted" style="margin:4px 0 0;font-size:12.5px;">需要什么能力就开什么，不用就关掉，保持左侧菜单干干净净；也可以直接在首页说“打开某某插件”。</p>
+            <h2 style="margin:0;font-size:17px;">🏬 部门与人才市场</h2>
+            <p class="muted" style="margin:4px 0 0;font-size:12.5px;">默认不预先塞满办公室；请同事、开专职办公室，或自己零代码新建部门与工作台模块都会自动长进左侧栏。</p>
           </div>
-          <span class="badge-soft badge-blue">已开启 ${state.plugins.filter((p) => p.enabled).length} / ${state.plugins.length} 个</span>
-        </div>
-        <form id="pmQuickForm" style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
-          <input id="pmQuickInp" class="inp" style="flex:1;min-width:220px;" placeholder="直接说想开/关哪个插件，比如：打开 AI 邮箱助手 / 开启智能设备中心" />
-          <button type="submit" class="btn btn-primary">一句话开关</button>
-        </form>
-      </div>
-      ${cats.map((cat) => {
-        const items = state.plugins.filter((p) => (p.category || '效率与日常') === cat);
-        return `
-          <div style="margin-bottom:16px;">
-            <div style="font-weight:700;font-size:15px;margin-bottom:10px;">${esc(cat)}</div>
-            <div class="cards-grid-3">
-              ${items.map((p) => {
-                const paired = (p.paired_agents || []).map((al) => {
-                  const active = state.employees.some((e) => e.alias === al);
-                  return active
-                    ? `<span class="badge-soft badge-green">${esc(al)} 在岗</span>`
-                    : `<button type="button" class="btn btn-sm btn-ghost" style="padding:2px 6px;height:22px;font-size:11px;" onclick="AOC.onboardMarketByAlias('${esc(al)}')">+ 请${esc(al)}上岗</button>`;
-                }).join(' ');
-                return `
-                  <div class="bento-card" style="display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
-                    <div>
-                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                        <strong style="font-size:15.5px;">${esc(p.icon)} ${esc(p.name)}</strong>
-                        <span class="badge-soft ${p.enabled ? 'badge-green' : ''}">${p.enabled ? '已开启' : '未开启'}</span>
-                      </div>
-                      <p class="muted" style="font-size:12.5px;margin:8px 0;">${esc(p.description)}</p>
-                      ${p.live_summary ? `<div style="font-size:12px;padding:6px 8px;border-radius:8px;background:var(--bg);margin-bottom:6px;">${esc(p.live_summary)}</div>` : ''}
-                      ${p.quick_example ? `<div class="muted" style="font-size:11.5px;">💬 对阿秘说：“${esc(p.quick_example)}”</div>` : ''}
-                      ${paired ? `<div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;font-size:11.5px;">搭档：${paired}</div>` : ''}
-                    </div>
-                    <div style="display:flex;gap:8px;">
-                      ${p.enabled
-                        ? `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.switchTab('plugin','${esc(p.id)}')">打开使用 →</button>
-                           <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.togglePlugin('${esc(p.id)}', false)">收起</button>`
-                        : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.togglePlugin('${esc(p.id)}', true)">⚡ 开启插件</button>`}
-                    </div>
-                  </div>
-                `;
-              }).join('')}
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openCreateSuiteModal()">+ 新建办公室</button>
+            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openCreateModuleModal()">+ 新建办公模块</button>
+            <div class="seg-group">
+              <button type="button" class="seg-btn ${f === 'all' ? 'active' : ''}" onclick="AOC.setStoreFilter('all')">全部</button>
+              <button type="button" class="seg-btn ${f === 'suites' ? 'active' : ''}" onclick="AOC.setStoreFilter('suites')">🏢 专职办公室</button>
+              <button type="button" class="seg-btn ${f === 'people' ? 'active' : ''}" onclick="AOC.setStoreFilter('people')">👤 人才市场</button>
+              <button type="button" class="seg-btn ${f === 'modules' ? 'active' : ''}" onclick="AOC.setStoreFilter('modules')">🛋️ 办公室配置</button>
             </div>
           </div>
-        `;
-      }).join('')}
+        </div>
+        <form id="pmQuickForm" style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+          <input id="pmQuickInp" class="inp" style="flex:1;min-width:220px;" placeholder="直接说想开什么或招什么人：招一个拼多多售后 / 开张财务室 / 我需要一个客户询价表..." />
+          <button type="submit" class="btn btn-primary">一句话办理</button>
+          <button type="button" class="btn btn-tonal" onclick="AOC.jumpToAzhaoConsult()">💬 找阿招聊用人需求 →</button>
+        </form>
+        <div id="pmQuickReply" class="hidden" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--bg);font-size:12.5px;white-space:pre-wrap;"></div>
+      </div>
+      ${suitesHtml}
+      ${peopleHtml}
+      ${modulesHtml}
     `;
 
     const qf = root.querySelector('#pmQuickForm');
@@ -438,30 +841,54 @@
         e.preventDefault();
         const text = root.querySelector('#pmQuickInp').value.trim();
         if (!text) return;
-        const targetEmp = state.employees.find((x) => x.alias === '阿秘') || state.employees[0];
-        if (!targetEmp) return;
-        const r = await api('/api/im/send', {
-          method: 'POST',
-          body: { room_id: `dm:${state.user.username}:${targetEmp.id}`, content: text },
-        });
+        const r = await api('/api/chat/dispatch', { method: 'POST', body: { content: text, auto_onboard: true } });
         if (r.ok) {
           root.querySelector('#pmQuickInp').value = '';
           const rec = (r.action_receipts && r.action_receipts[0]) || null;
-          toast(rec ? rec.title : '已处理');
+          toast(rec ? rec.title : `已由「${(r.target_employee && r.target_employee.alias) || '阿秘'}」办理`);
           await loadAllMeta();
+          const rBox = document.getElementById('pmQuickReply');
+          if (rBox) {
+            rBox.textContent = (r.replies && r.replies[0] && r.replies[0].content) || (rec && rec.title) || '已办妥';
+            rBox.classList.remove('hidden');
+          }
+        } else {
+          toast(r.error || '办理失败');
         }
       });
     }
+  }
+
+  function setStoreFilter(mode) {
+    state.storeFilter = mode || 'all';
+    renderPluginMarket();
+  }
+
+  async function activateDepartment(suiteId) {
+    const res = await api('/api/departments/activate', { method: 'POST', body: { suite_id: suiteId } });
+    if (!res.ok) return toast(res.error || '开张失败');
+    const s = res.suite || {};
+    const msg = `「${s.name || '办公室'}」已开张并添加到左侧栏！`;
+    toast(msg);
+    await loadAllMeta();
+  }
+
+  async function deactivateDepartment(suiteId) {
+    const res = await api('/api/departments/deactivate', { method: 'POST', body: { suite_id: suiteId } });
+    if (!res.ok) return toast(res.error || '收起失败');
+    toast('已从左侧栏收起这间办公室的配置');
+    await loadAllMeta();
   }
 
   async function togglePlugin(pid, enabled) {
     const res = await api('/api/plugins/toggle', { method: 'POST', body: { plugin_id: pid, enabled } });
     if (res.ok) {
       state.plugins = res.plugins || [];
+      if (res.office_tree) state.officeTree = res.office_tree;
       renderPluginNav();
       renderHomeWidgets();
       if (state.currentTab === 'plugins') renderPluginMarket();
-      toast(enabled ? `已开启「${res.plugin.name}」，可从左侧栏打开` : `已收起「${res.plugin.name}」`);
+      toast(enabled ? `已把「${res.plugin.name}」放进左侧办公室配置` : `已收起「${res.plugin.name}」`);
     }
   }
 
@@ -609,7 +1036,7 @@
               <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.switchTab('plugin','${esc(p.id)}')">打开</button>
             </div>
           `).join('')
-        : '当前未开启插件，可点击右上角「去插件市场逛逛」开启日程、纪要、记账或智能设备。';
+        : '当前还是清爽空桌面，去「🏬 部门市场」请一位同事并配好工具，左栏就会长出对应办公室。';
     }
     const lEl = document.getElementById('homeLoungePreview');
     if (lEl && state.officeSnap) {
@@ -623,7 +1050,7 @@
     }
   }
 
-  async function sendHomeAsk(autoRoute) {
+  async function sendHomeAsk(autoRoute = true) {
     const inp = document.getElementById('homeAskInput');
     const text = inp.value.trim();
     if (!text) return;
@@ -639,39 +1066,30 @@
     card.classList.remove('hidden');
     recBox.classList.add('hidden');
     recBox.innerHTML = '';
-    meta.textContent = '正在分析与交代中...';
+    meta.textContent = '正在为你匹配最合适的同事并处理...';
     box.textContent = '';
     if (sendBtn) sendBtn.disabled = true;
 
-    let targetEmp = state.employees.find((e) => e.alias === '阿秘') || state.employees[0];
-    const mentionMatched = state.employees.find((e) => text.includes(`@${e.alias}`));
-    if (mentionMatched) {
-      targetEmp = mentionMatched;
-    } else if (autoRoute) {
-      const rr = await api('/api/workforce/route', { method: 'POST', body: { task: text } });
-      if (rr.ok && rr.employee) targetEmp = rr.employee;
-    }
-    if (!targetEmp) {
-      if (sendBtn) sendBtn.disabled = false;
-      box.textContent = '暂无可用数字员工';
-      return;
-    }
-    const roomId = `dm:${state.user.username}:${targetEmp.id}`;
-    const res = await api('/api/im/send', { method: 'POST', body: { room_id: roomId, content: text } });
+    const res = await api('/api/chat/dispatch', {
+      method: 'POST',
+      body: { content: text, auto_onboard: autoRoute !== false },
+    });
     if (sendBtn) sendBtn.disabled = false;
     if (!res.ok) {
       meta.textContent = '未能完成处理';
       box.textContent = res.error || '发送失败';
       return;
     }
+    const targetEmp = res.target_employee || state.employees[0] || { id: '', alias: '阿秘', badge_icon: '📋', title: '运营秘书' };
     inp.value = '';
     inp.style.height = '48px';
     if (res.action_receipts && res.action_receipts.length) {
       recBox.innerHTML = renderReceiptPillsHtml(res.action_receipts);
       recBox.classList.remove('hidden');
     }
-    meta.textContent = `${targetEmp.badge_icon || ''} ${targetEmp.alias} · ${targetEmp.title}`;
-    if (jumpBtn) {
+    const autoBadge = res.auto_onboarded ? '（已为你自动请上岗）' : '';
+    meta.textContent = `${targetEmp.badge_icon || ''} ${targetEmp.alias} · ${targetEmp.title}${autoBadge}`;
+    if (jumpBtn && targetEmp.id) {
       jumpBtn.onclick = () => openDmWith(targetEmp.id);
     }
     const reply = (res.replies && res.replies[0]) ? res.replies[0].content : '已收到';
@@ -682,7 +1100,7 @@
   function quickHomeAsk(q) {
     const inp = document.getElementById('homeAskInput');
     inp.value = q;
-    sendHomeAsk(false);
+    sendHomeAsk(true);
   }
 
   /* ==================== IM & Tickets ==================== */
@@ -717,7 +1135,7 @@
       });
     });
 
-    if (!keepActive || !state.rooms.some((r) => r.id === state.activeRoomId)) {
+    if (!state.activeRoomId || !state.rooms.some((r) => r.id === state.activeRoomId)) {
       state.activeRoomId = state.rooms[0] ? state.rooms[0].id : 'grp:all-team';
     }
     loadActiveRoomMessages();
@@ -729,6 +1147,20 @@
     document.getElementById('deskRoomSub').textContent = room && room.kind === 'group'
       ? '群里可同时 @多个员工 按顺序接力干活（例如 @阿模 @阿闲）'
       : '1v1 私聊窗口 · 平时说“记住 / 下次注意”，员工会自动记住这条规矩';
+    const actEl = document.getElementById('deskRoomActions');
+    if (actEl) {
+      if (room && room.title && room.title.includes('阿招')) {
+        actEl.innerHTML = `
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.switchTab('workforce')">✨ 一句话招新员工</button>
+            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openCreateSuiteModal()">🏢 新建办公室</button>
+            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openCreateModuleModal()">🛋️ 新建办公模块</button>
+          </div>
+        `;
+      } else {
+        actEl.innerHTML = '';
+      }
+    }
 
     const mbar = document.getElementById('deskMentionBar');
     mbar.innerHTML = state.employees.map((e) => `
@@ -1117,64 +1549,999 @@
     openEmpMemoryModal(state.memAgentId);
   }
 
-  /* ==================== Workforce & 5-Zone Talent Market ==================== */
-  function renderMarket() {
-    const cats = ['all'].concat(Array.from(new Set(state.market.map((x) => x.category))));
-    document.getElementById('marketCatPills').innerHTML = cats.map((c) => `
-      <button type="button" class="quick-pill ${state.marketCat === c ? 'badge-blue' : ''}" onclick="AOC.setMarketCat('${esc(c)}')">
-        ${c === 'all' ? `全部功能区 (${state.market.length}人)` : esc(c)}
-      </button>
-    `).join('');
-
-    const visibleCats = state.marketCat === 'all' ? cats.slice(1) : [state.marketCat];
-    const container = document.getElementById('marketZoneContainer');
-    container.innerHTML = visibleCats.map((cat) => {
-      const group = state.market.filter((t) => t.category === cat);
-      if (!group.length) return '';
-      const head = group[0];
-      const unHiredKeys = group.filter((t) => !t.boot_core && !t.onboarded).map((t) => t.template_key);
-      return `
-        <div class="bento-card" style="background:#fff;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-            <div>
-              <strong style="font-size:16px;">${esc(head.zone_icon || '✨')} ${esc(cat)}</strong>
-              <div class="muted" style="font-size:12.5px;margin-top:2px;">${esc(head.zone_desc || '')}</div>
-            </div>
-            ${unHiredKeys.length
-              ? `<button type="button" class="btn btn-sm btn-primary" onclick="AOC.onboardBatchZone('${esc(cat)}')">⚡ 一键配齐本区 (${unHiredKeys.length}人)</button>`
-              : '<span class="badge-soft badge-green">本区已配齐</span>'}
-          </div>
-          <div class="cards-grid-3">
-            ${group.map((t) => `
-              <div style="padding:14px;border-radius:14px;border:1px solid var(--hairline);background:var(--bg);display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
-                <div>
-                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-                    <div>
-                      <strong style="font-size:15.5px;">${esc(t.badge_icon)} ${esc(t.alias)}（${esc(t.real_name)}）</strong>
-                      <div style="font-size:12.5px;color:var(--primary);font-weight:600;margin-top:2px;">${esc(t.title)}</div>
-                    </div>
-                    <span class="badge-soft ${t.onboarded ? 'badge-green' : ''}">${t.boot_core ? '出厂自带' : (t.onboarded ? '✓ 已上岗' : '一键上岗')}</span>
-                  </div>
-                  <p class="muted" style="font-size:12.5px;margin:8px 0 4px;">${esc(t.tagline)}</p>
-                  <div class="muted" style="font-size:11.5px;">自带 <strong class="num">${t.memory_seed_count}</strong> 条行家工作经验</div>
-                </div>
-                <div style="display:flex;gap:8px;align-items:center;">
-                  ${t.onboarded
-                    ? `<button type="button" class="btn btn-sm btn-tonal" style="flex:1;" onclick="AOC.openDmWithAlias('${esc(t.alias)}')">💬 找他干活</button>`
-                    : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.onboardMarket('${esc(t.template_key)}')">⚡ 一键上岗</button>`}
-                  <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.previewMarketTemplate('${esc(t.template_key)}')">看本领</button>
-                </div>
-              </div>
-            `).join('')}
-          </div>
-        </div>
-      `;
-    }).join('');
+  /* ==================== Capabilities Hub (Memories + Skills) & Formed Workflows ==================== */
+  async function openCapabilityFor(agentId) {
+    if (agentId) state.capEmpId = agentId;
+    await switchTab('workforce');
+    const btn = document.querySelector('#wfSubSeg .seg-btn[data-sub="capabilities"]');
+    if (btn) btn.click();
   }
 
+  async function openWorkflowsTab(highlightWfId) {
+    await switchTab('workforce');
+    const btn = document.querySelector('#wfSubSeg .seg-btn[data-sub="workflows"]');
+    if (btn) btn.click();
+    if (highlightWfId) {
+      setTimeout(() => {
+        const card = document.querySelector(`[data-wf-id="${highlightWfId}"]`);
+        if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+    }
+  }
+
+  async function renderCapabilitiesHub() {
+    const root = document.getElementById('capHubRoot');
+    if (!root) return;
+    if (!state.employees.length) {
+      root.innerHTML = '<div class="bento-card muted">暂无在岗员工</div>';
+      return;
+    }
+    if (!state.capEmpId || !state.employees.some((e) => e.id === state.capEmpId)) {
+      state.capEmpId = state.employees[0].id;
+    }
+    const cap = await api(`/api/employees/${encodeURIComponent(state.capEmpId)}/capabilities`);
+    if (!cap || !cap.ok) {
+      root.innerHTML = '<div class="bento-card muted">无法加载员工能力详情</div>';
+      return;
+    }
+    state.capData = cap;
+    const emp = cap.employee;
+    const skills = cap.skills || [];
+    const mems = cap.memories || [];
+    const pendingApps = cap.pending_approvals || [];
+    const mods = cap.paired_modules || [];
+    const wfs = cap.related_workflows || [];
+
+    root.innerHTML = `
+      <div class="cap-shell">
+        <div class="cap-emp-list">
+          ${state.employees.map((e) => `
+            <button type="button" class="cap-emp-item ${e.id === emp.id ? 'active' : ''}" onclick="AOC.selectCapEmp('${esc(e.id)}')">
+              <div style="min-width:0;">
+                <div style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(e.badge_icon)} ${esc(e.alias)}</div>
+                <div class="muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(e.department_name)}</div>
+              </div>
+              <span class="badge-soft num" style="font-size:11px;">${e.memory_count}条</span>
+            </button>
+          `).join('')}
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:14px;min-width:0;">
+          <div class="bento-card">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+              <div>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px;">
+                  <span class="badge-soft">${esc(emp.department_name)}</span>
+                  ${cap.suite ? `<span class="badge-soft badge-blue">${esc(cap.suite.icon)} ${esc(cap.suite.name)}</span>` : ''}
+                  <span class="badge-soft num">${skills.filter((s) => s.enabled).length} 项技能 · ${mems.length} 条经验</span>
+                </div>
+                <h2 style="margin:4px 0 2px;font-size:19px;">${esc(emp.badge_icon)} ${esc(emp.alias)}（${esc(emp.real_name)}）· ${esc(emp.title)}</h2>
+                <p class="muted" style="margin:4px 0 0;font-size:13px;">${esc(emp.duties)}</p>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openDmWith('${esc(emp.id)}')">💬 找他聊</button>
+                <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.exportTemplate('${esc(emp.id)}')">📤 分享员工卡</button>
+                ${['阿秘', '阿招'].includes(emp.alias) ? '' : `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.archiveEmp('${esc(emp.id)}','${esc(emp.alias)}')">停用</button>`}
+              </div>
+            </div>
+            <div style="margin-top:10px;padding:8px 12px;border-radius:10px;background:rgba(217,48,37,0.06);color:var(--red);font-size:12px;">
+              <strong>绝不越界：</strong>${esc(emp.red_lines)}
+            </div>
+            <form id="capDirectAskForm" style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+              <input id="capDirectAskInp" class="inp" style="flex:1;min-width:210px;" placeholder="直接给「${esc(emp.alias)}」派个活，或输入“记住：…”让他立刻学会" />
+              <button type="submit" class="btn btn-tonal">发送给他办</button>
+            </form>
+            <div id="capDirectAskReply" class="hidden" style="margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--bg);font-size:12.5px;white-space:pre-wrap;"></div>
+          </div>
+
+          <div class="cards-grid-2">
+            <div class="bento-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <strong style="font-size:15px;">🖥️ 配套工作环境（模块）</strong>
+                <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.switchTab('plugins')">去配齐 →</button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                ${mods.map((m) => `
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:var(--bg);">
+                    <div style="min-width:0;">
+                      <strong style="font-size:13px;">${esc(m.icon)} ${esc(m.name)}</strong>
+                      <div class="muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(m.description)}</div>
+                    </div>
+                    ${m.enabled
+                      ? `<button type="button" class="btn btn-sm btn-tonal" onclick="AOC.switchTab('plugin','${esc(m.id)}')">打开</button>`
+                      : `<button type="button" class="btn btn-sm btn-primary" onclick="AOC.togglePlugin('${esc(m.id)}', true)">开启</button>`}
+                  </div>
+                `).join('') || '<div class="muted" style="font-size:12.5px;">该岗位主要在对话框直接输出内容，暂无需额外模块。</div>'}
+              </div>
+            </div>
+
+            <div class="bento-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <strong style="font-size:15px;">🔀 他参与的成型工作流</strong>
+                <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.openWorkflowsTab('')">全部工作流 →</button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                ${wfs.map((w) => `
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:var(--bg);">
+                    <strong style="font-size:13px;">${esc(w.icon)} 《${esc(w.name)}》</strong>
+                    <div style="display:flex;gap:6px;">
+                      <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openWorkflowsTab('${esc(w.id)}')">看流程</button>
+                      <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openRunWorkflowModal('${esc(w.id)}')">▶ 派活</button>
+                    </div>
+                  </div>
+                `).join('') || '<div class="muted" style="font-size:12.5px;">暂未绑定工作流，去「成型工作流」说一句话即可把他加进流程。</div>'}
+              </div>
+            </div>
+          </div>
+
+          <!-- Skills Cards -->
+          <div class="bento-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <strong style="font-size:15.5px;">🛠️ 配套技能卡（Skills）</strong>
+                <span class="muted" style="font-size:12px;margin-left:6px;">决定他干活时会调用哪些专业手艺与标准做法</span>
+              </div>
+            </div>
+            <form id="capAddSkillForm" style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+              <input id="capAddSkillInp" class="inp" style="flex:1;min-width:220px;" placeholder="用一句话教「${esc(emp.alias)}」新技能，例如：顺丰运费核对：逐单对比月结重量与保价异常" required />
+              <button type="submit" class="btn btn-primary btn-sm">+ 新增技能卡</button>
+            </form>
+            <div class="cards-grid-2">
+              ${skills.map((sk) => `
+                <div class="skill-card ${sk.enabled ? '' : 'is-off'}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <strong style="font-size:14px;">${esc(sk.icon || '🛠️')} ${esc(sk.name)}</strong>
+                    <div style="display:flex;gap:4px;align-items:center;">
+                      <button type="button" class="btn btn-sm ${sk.enabled ? 'btn-tonal' : 'btn-primary'}" style="height:26px;font-size:11.5px;padding:0 8px;" onclick="AOC.toggleCapSkill('${esc(emp.id)}','${esc(sk.id)}',${!sk.enabled})">${sk.enabled ? '已启用' : '启用'}</button>
+                      ${sk.origin === 'custom' ? `<button type="button" class="btn btn-sm btn-ghost" style="height:26px;padding:0 6px;color:var(--red);" onclick="AOC.deleteCapSkill('${esc(emp.id)}','${esc(sk.id)}')">删</button>` : ''}
+                    </div>
+                  </div>
+                  <div style="font-size:12.5px;color:var(--text-2);line-height:1.5;">${esc(sk.summary || sk.instruction)}</div>
+                  ${sk.paired_module ? `<div class="muted" style="font-size:11.5px;">关联模块：${esc((mods.find((x) => x.id === sk.paired_module) || {}).name || sk.paired_module)}</div>` : ''}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <!-- Working Memories -->
+          <div class="bento-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <strong style="font-size:15.5px;">📒 工作经验本（长期记忆）</strong>
+                <span class="muted" style="font-size:12px;margin-left:6px;">平时聊天叮嘱或返工都会自动沉淀进来</span>
+              </div>
+            </div>
+            <form id="capAddMemForm" style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+              <input id="capAddMemInp" class="inp" style="flex:1;min-width:220px;" placeholder="直接输一句话教「${esc(emp.alias)}」新规矩（回车即记住，例如：汇报先写三条结论）" required />
+              <button type="submit" class="btn btn-primary btn-sm">记住这条</button>
+            </form>
+            ${pendingApps.length ? `
+              <div style="padding:10px 12px;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;margin-bottom:10px;">
+                <strong style="font-size:13px;color:#c2410c;">⚠️ 有涉及工作底线的修改待你点一下确认：</strong>
+                ${pendingApps.map((a) => `
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;font-size:12.5px;">
+                    <span>${esc(a.summary)}</span>
+                    <div style="display:flex;gap:6px;">
+                      <button type="button" class="btn btn-sm btn-primary" onclick="AOC.decideCapApproval('${esc(a.id)}','approve')">允许</button>
+                      <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.decideCapApproval('${esc(a.id)}','reject')">拒绝</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              ${mems.map((m) => `
+                <div style="padding:11px 13px;border-radius:12px;border:1px solid var(--hairline);background:var(--bg);">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <div>
+                      <span class="badge-soft ${m.tier === 'principle' ? 'badge-blue' : ''}">${esc(m.tier_label)}</span>
+                      <span class="badge-soft">${esc(m.origin_label)}</span>
+                      <strong style="margin-left:6px;font-size:13.5px;">${esc(m.title)}</strong>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.deleteCapMemory('${esc(emp.id)}','${esc(m.id)}')">忘掉这条</button>
+                  </div>
+                  <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;line-height:1.5;">
+                    <div><strong>遇到什么情况：</strong>${esc(m.plain_scene || m.title)}</div>
+                    <div style="margin-top:2px;"><strong>他会怎么做：</strong>${esc(m.plain_rule || '')}</div>
+                  </div>
+                </div>
+              `).join('') || '<div class="muted" style="font-size:12.5px;">还没有记录工作经验。</div>'}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const dForm = document.getElementById('capDirectAskForm');
+    if (dForm) {
+      dForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const txt = document.getElementById('capDirectAskInp').value.trim();
+        if (!txt) return;
+        const r = await api('/api/im/send', { method: 'POST', body: { room_id: `dm:${state.user.username}:${emp.id}`, content: txt } });
+        if (r.ok) {
+          document.getElementById('capDirectAskInp').value = '';
+          const rep = document.getElementById('capDirectAskReply');
+          rep.textContent = (r.replies && r.replies[0] && r.replies[0].content) || '已办妥';
+          rep.classList.remove('hidden');
+          await loadAllMeta();
+        }
+      });
+    }
+    const skForm = document.getElementById('capAddSkillForm');
+    if (skForm) {
+      skForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const txt = document.getElementById('capAddSkillInp').value.trim();
+        if (!txt) return;
+        const r = await api(`/api/employees/${encodeURIComponent(emp.id)}/skills`, { method: 'POST', body: { text: txt } });
+        if (r.ok) {
+          toast(`已为「${emp.alias}」新增技能卡`);
+          renderCapabilitiesHub();
+        } else toast(r.error || '添加失败');
+      });
+    }
+    const mForm = document.getElementById('capAddMemForm');
+    if (mForm) {
+      mForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const txt = document.getElementById('capAddMemInp').value.trim();
+        if (!txt) return;
+        const r = await api(`/api/employees/${encodeURIComponent(emp.id)}/memories`, {
+          method: 'POST',
+          body: { title: txt.slice(0, 24), content: txt, tier: 'experience' },
+        });
+        toast(r.queued_for_approval ? '涉及重要底线，请在上方黄色提示框确认' : '已记住这条新规矩');
+        await loadAllMeta();
+      });
+    }
+  }
+
+  function selectCapEmp(agentId) {
+    state.capEmpId = agentId;
+    renderCapabilitiesHub();
+  }
+
+  async function toggleCapSkill(agentId, skillId, enabled) {
+    const r = await api(`/api/employees/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}/toggle`, {
+      method: 'POST',
+      body: { enabled },
+    });
+    if (r.ok) {
+      toast(enabled ? '技能卡已启用' : '技能卡已停用');
+      renderCapabilitiesHub();
+    }
+  }
+
+  async function deleteCapSkill(agentId, skillId) {
+    const r = await api(`/api/employees/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}/delete`, { method: 'POST' });
+    if (r.ok) {
+      toast('已删除自定义技能卡');
+      renderCapabilitiesHub();
+    }
+  }
+
+  async function deleteCapMemory(agentId, memId) {
+    const r = await api(`/api/employees/${encodeURIComponent(agentId)}/memories/${encodeURIComponent(memId)}/deactivate`, { method: 'POST' });
+    toast(r.queued_for_approval ? '出厂自带底线需要在上方确认后才能删' : '已忘掉这条规矩');
+    await loadAllMeta();
+  }
+
+  async function decideCapApproval(id, decision) {
+    const r = await api(`/api/approvals/${encodeURIComponent(id)}/decide`, { method: 'POST', body: { decision } });
+    if (r.ok) toast(decision === 'approve' ? '已确认生效' : '已拒绝修改');
+    await loadAllMeta();
+  }
+
+  /* ==================== Formed Workflows & Conversational Editor ==================== */
+  function renderWorkflowsView() {
+    const root = document.getElementById('workflowsRoot');
+    if (!root) return;
+    const modMap = {};
+    state.plugins.forEach((p) => { modMap[p.id] = p; });
+
+    root.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div class="bento-card" style="background:linear-gradient(135deg,#FFFFFF 0%,#F7F9FC 100%);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+            <div>
+              <strong style="font-size:16px;">💬 对话式修改或新建工作流（自动找专人帮你改）</strong>
+              <div class="muted" style="font-size:12.5px;margin-top:2px;">不用画复杂连线图，直接在底下说“在某流程后面加一步谁干嘛”，或直接描述一条新流程。</div>
+            </div>
+            <span class="badge-soft badge-blue num">共 ${state.workflows.length} 条成型工作流</span>
+          </div>
+          <form id="wfChatEditForm" style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <select id="wfTargetSel" class="inp" style="width:240px;max-width:100%;">
+                <option value="">自动识别目标流程 / 新建流程</option>
+                ${state.workflows.map((w) => `<option value="${esc(w.id)}">${esc(w.icon)} ${esc(w.name)}</option>`).join('')}
+              </select>
+              <input id="wfChatEditInp" class="inp" style="flex:1;min-width:240px;" placeholder="说你想怎么调整流程，比如：在《3D打印改装件从核算到闲鱼上架》第3步后面加一步让阿图配两张封面" required />
+              <button type="submit" class="btn btn-primary">✨ 交代调整</button>
+            </div>
+            <div class="quick-pills" style="margin-top:2px;">
+              <button type="button" class="quick-pill" onclick="AOC.fillWfEdit('在《月度收支与邮箱账单关账流程》第2步后面加一步让阿秘把汇总表存进资料库')">+ 加一步归档资料库</button>
+              <button type="button" class="quick-pill" onclick="AOC.fillWfEdit('新建《客户定制急单处理流程》，先让阿闲确认车模参数，再让阿模排产打印，最后找我拍板')">+ 新建一条急单流程</button>
+            </div>
+          </form>
+          <div id="wfChatEditReply" class="hidden" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:#fff;border:1px solid var(--hairline);font-size:12.5px;white-space:pre-wrap;"></div>
+        </div>
+
+        ${state.workflows.map((w) => `
+          <div class="wf-card" data-wf-id="${esc(w.id)}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong style="font-size:16.5px;">${esc(w.icon)} 《${esc(w.name)}》</strong>
+                  <span class="badge-soft badge-blue num">v${w.version || 1}</span>
+                  <span class="badge-soft num">已跑 ${w.run_count || 0} 次</span>
+                </div>
+                <p class="muted" style="font-size:12.5px;margin:4px 0 0;">${esc(w.summary)}</p>
+              </div>
+              <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openRunWorkflowModal('${esc(w.id)}')">▶ 按此流程派活</button>
+            </div>
+            <div class="wf-track">
+              ${(w.steps || []).map((st, idx) => {
+                const isH = st.actor_type === 'human';
+                const modObj = st.module_id ? modMap[st.module_id] : null;
+                return `
+                  ${idx > 0 ? '<div class="wf-arrow">→</div>' : ''}
+                  <div class="wf-step ${isH ? 'is-human' : ''}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                      <span class="badge-soft ${isH ? 'badge-amber' : 'badge-blue'} num">第${st.step_no || idx + 1}步 · ${esc(st.actor_alias)}</span>
+                      ${isH ? '<span style="font-size:11px;color:var(--amber);font-weight:600;">拍板把关</span>' : ''}
+                    </div>
+                    <strong style="font-size:13px;margin-top:2px;">${esc(st.title)}</strong>
+                    ${st.skill_name ? `<div class="muted" style="font-size:11.5px;">🛠️ ${esc(st.skill_name)}</div>` : ''}
+                    ${modObj ? `<div style="font-size:11.5px;color:var(--accent);">${esc(modObj.icon)} ${esc(modObj.name)}</div>` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+
+    const f = document.getElementById('wfChatEditForm');
+    if (f) {
+      f.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const promptText = document.getElementById('wfChatEditInp').value.trim();
+        if (!promptText) return;
+        const targetId = document.getElementById('wfTargetSel').value;
+        const res = await api('/api/workflows/chat-edit', {
+          method: 'POST',
+          body: { prompt: promptText, target_wf_id: targetId },
+        });
+        if (!res.ok) return toast(res.error || '调整失败');
+        document.getElementById('wfChatEditInp').value = '';
+        toast(res.action === 'created' ? '已新建成型工作流' : '工作流已更新');
+        await loadAllMeta();
+        const box = document.getElementById('wfChatEditReply');
+        if (box) {
+          box.textContent = res.reply_text || '已更新工作流';
+          box.classList.remove('hidden');
+        }
+      });
+    }
+  }
+
+  function fillWfEdit(txt) {
+    const inp = document.getElementById('wfChatEditInp');
+    if (inp) {
+      inp.value = txt;
+      inp.focus();
+    }
+  }
+
+  function openRunWorkflowModal(wfId) {
+    const wf = state.workflows.find((w) => w.id === wfId);
+    if (!wf) return;
+    openModal(`
+      <h3 style="margin:0 0 6px;">▶ 按工作流派活：《${esc(wf.name)}》</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">写清楚这次的具体需求，系统会自动拉齐参与同事和所需模块，按步骤接力推进并在需要你拍板的地方停下来。</p>
+      <form id="runWfForm" style="display:flex;flex-direction:column;gap:12px;">
+        <textarea id="runWfTaskInp" class="textarea" rows="3" placeholder="例如：${esc((wf.trigger_hint || '').replace('对团队说：', '') || '输入本次任务说明...')}" required></textarea>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">取消</button>
+          <button type="submit" class="btn btn-primary" id="runWfSubmitBtn">🚀 发起接力执行</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('runWfForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('runWfSubmitBtn');
+      btn.disabled = true;
+      btn.textContent = '团队接力推进中...';
+      const task = document.getElementById('runWfTaskInp').value.trim();
+      const res = await api(`/api/workflows/${encodeURIComponent(wfId)}/run`, { method: 'POST', body: { task } });
+      btn.disabled = false;
+      if (!res.ok) return toast(res.error || '发起失败');
+      closeModal();
+      toast('工作流已发出！已在协作群接力办理');
+      await loadAllMeta();
+      state.activeRoomId = 'grp:all-team';
+      switchTab('chatroom');
+    });
+  }
+
+  function openWorkflowQuickPicker() {
+    openModal(`
+      <h3 style="margin:0 0 6px;">🔀 按成型工作流一键派活</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">选一条已经成型的工作流，交代一句需求，团队就会按规定步骤协同完成。</p>
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto;">
+        ${state.workflows.map((w) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:var(--bg);border:1px solid var(--hairline);">
+            <div style="min-width:0;">
+              <strong style="font-size:13.5px;">${esc(w.icon)} ${esc(w.name)}</strong>
+              <div class="muted" style="font-size:11.5px;">${(w.steps || []).map((s) => s.actor_alias).join(' → ')}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openRunWorkflowModal('${esc(w.id)}')">▶ 派活</button>
+          </div>
+        `).join('')}
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-top:14px;">
+        <button type="button" class="btn btn-tonal" onclick="AOC.closeModal();AOC.openWorkflowsTab('')">管理或修改工作流 →</button>
+        <button type="button" class="btn btn-ghost" onclick="AOC.closeModal()">关闭</button>
+      </div>
+    `);
+  }
+
+  /* ==================== Single-Hire Module Recommendation & DSM Studio OS ==================== */
+  function openSuiteRecommendModal(emp, recs) {
+    const offMods = (recs && recs.recommended_modules ? recs.recommended_modules : []).filter((m) => !m.enabled);
+    if (!offMods.length) return;
+    state._recEmpId = emp.id;
+    const suiteName = (recs && recs.suite && recs.suite.name) ? `「${recs.suite.icon} ${recs.suite.name}」` : '专属办公室';
+    const wfs = (recs && recs.recommended_workflows) || [];
+    openModal(`
+      <h3 style="margin:0 0 6px;">🛋️ 「${esc(emp.alias)}」已上岗！顺手配好${esc(suiteName)}吗？</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">勾选后会直接在左侧「办公室配置」长出一级/二级菜单，随时点开就用：</p>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+        ${offMods.map((m) => `
+          <label style="display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-radius:12px;background:var(--bg);border:1px solid var(--hairline);cursor:pointer;">
+            <input type="checkbox" class="rec-mod-cb" value="${esc(m.id)}" checked style="margin-top:3px;" />
+            <div>
+              <strong style="font-size:13.5px;">${esc(m.icon)} ${esc(m.name)}</strong>
+              <div class="muted" style="font-size:12px;">${esc(m.description)}</div>
+            </div>
+          </label>
+        `).join('')}
+      </div>
+      ${wfs.length ? `<div class="muted" style="font-size:12px;margin-bottom:14px;">配套办事流程：${wfs.map((w) => `${w.icon}《${w.name}》`).join('、')}</div>` : ''}
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">暂不配置，先直接聊</button>
+        <button type="button" class="btn btn-primary" onclick="AOC.confirmSuiteRecommend()">✓ 配好办公室并显示在左栏</button>
+      </div>
+    `);
+  }
+
+  async function confirmSuiteRecommend() {
+    const ids = Array.from(document.querySelectorAll('.rec-mod-cb:checked')).map((x) => x.value);
+    if (state._recEmpId && ids.length) {
+      await api(`/api/employees/${encodeURIComponent(state._recEmpId)}/equip-office`, {
+        method: 'POST',
+        body: { module_ids: ids },
+      });
+    } else {
+      for (const pid of ids) {
+        await api('/api/plugins/toggle', { method: 'POST', body: { plugin_id: pid, enabled: true } });
+      }
+    }
+    closeModal();
+    toast(ids.length ? `已在左栏配好办公室（含 ${ids.length} 项配置）！` : '已保留当前清爽布局');
+    await loadAllMeta();
+  }
+
+  function toggleDesktopSidebar() {
+    const collapsed = document.body.classList.toggle('side-collapsed');
+    localStorage.setItem('aoc_side_collapsed', collapsed ? '1' : '0');
+  }
+
+  async function openChangelogModal() {
+    openModal('<div class="muted" style="padding:20px;text-align:center;">加载版本进化日志中...</div>');
+    const res = await api('/api/changelog');
+    const entries = (res && res.entries) || [];
+    const latest = (res && res.latest_version) || state.latestVersion;
+    localStorage.setItem('aoc_seen_ver', latest);
+    const dotEl = document.getElementById('verUnreadDot');
+    if (dotEl) dotEl.classList.add('hidden');
+
+    openModal(`
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap;">
+        <div>
+          <h3 style="margin:0;font-size:17px;">🔖 版本说明与工作室自进化日志</h3>
+          <div class="muted" style="font-size:12px;margin-top:2px;">仅由系统与 AI 自动维护——每次开张新部门、加技能、调工作流或升级改版都会自动记在这里</div>
+        </div>
+        <span class="badge-soft badge-blue">${esc(latest)}</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;max-height:440px;overflow-y:auto;">
+        ${entries.map((ver, idx) => `
+          <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--hairline);background:${idx === 0 ? 'var(--card)' : 'var(--bg)'};">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+              <div>
+                <span class="badge-soft ${idx === 0 ? 'badge-blue' : ''}">${esc(ver.version)}</span>
+                <strong style="font-size:14px;margin-left:6px;">${esc(ver.title)}</strong>
+              </div>
+              <span class="muted" style="font-size:11.5px;">${esc(ver.date || '')} · ${esc(ver.author || '')}</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              ${(ver.items || []).map((it) => `
+                <div style="font-size:12.5px;color:var(--text-2);line-height:1.5;">
+                  <span class="badge-soft badge-${esc(it.tone || 'blue')}" style="margin-right:6px;">${esc(it.tag || '更新')}</span>${esc(it.text)}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+      <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+        <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">关闭</button>
+      </div>
+    `);
+  }
+
+  async function openWishModal() {
+    openModal('<div class="muted" style="padding:20px;text-align:center;">正在打开定制工坊...</div>');
+    const res = await api('/api/wishes');
+    const wishes = (res && res.wishes) || [];
+    openModal(`
+      <h3 style="margin:0 0 4px;">💡 定制与提想法工坊（像搭积木一样改工作台）</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">写下你想新增的模块、新员工、工作流或界面调整，系统自动找对应同事给建议，并生成一段给外部 AI 助手的开发指令。</p>
+      <form id="wishAddForm" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <select id="wishCatSel" class="inp" style="width:140px;">
+            <option value="工作模块">🖥️ 工作模块</option>
+            <option value="数字员工">👤 数字员工</option>
+            <option value="成型工作流">🔀 成型工作流</option>
+            <option value="界面布局">🎨 界面布局</option>
+          </select>
+          <input id="wishTxtInp" class="inp" style="flex:1;min-width:210px;" placeholder="写下你的定制想法，例如：想加一个3D打印报价单生成模块" required />
+          <button type="submit" class="btn btn-primary">提交并出指令</button>
+        </div>
+      </form>
+      <div style="display:flex;flex-direction:column;gap:10px;max-height:380px;overflow-y:auto;">
+        ${wishes.map((w) => `
+          <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--hairline);background:var(--bg);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div>
+                <span class="badge-soft ${w.status === 'done' ? 'badge-green' : 'badge-amber'}">${w.status === 'done' ? '✓ 已落地' : '待实现'}</span>
+                <span class="badge-soft">${esc(w.category)} · ${esc(w.assigned_alias)}</span>
+                <strong style="font-size:13.5px;margin-left:4px;">${esc(w.content)}</strong>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.copyWishPrompt('${esc(w.id)}')">📋 复制 AI 开发指令</button>
+                ${w.status !== 'done' ? `<button type="button" class="btn btn-sm btn-primary" onclick="AOC.markWishDone('${esc(w.id)}')">✓ 标记已实现</button>` : ''}
+              </div>
+            </div>
+            <div style="font-size:12px;color:var(--text-2);margin-top:6px;white-space:pre-wrap;">${esc(w.assigned_advice)}</div>
+            <textarea id="wishPrompt_${esc(w.id)}" class="hidden">${esc(w.ai_prompt)}</textarea>
+          </div>
+        `).join('') || '<div class="muted" style="text-align:center;padding:16px;">还没有记下的定制想法，上面写一句试试！</div>'}
+      </div>
+      <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+        <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">关闭</button>
+      </div>
+    `);
+    const f = document.getElementById('wishAddForm');
+    if (f) {
+      f.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const r = await api('/api/wishes', {
+          method: 'POST',
+          body: {
+            category: document.getElementById('wishCatSel').value,
+            content: document.getElementById('wishTxtInp').value.trim(),
+          },
+        });
+        if (r.ok) {
+          toast(`已交给「${r.wish.assigned_alias}」评估并生成 AI 开发指令`);
+          openWishModal();
+        }
+      });
+    }
+  }
+
+  function copyWishPrompt(wid) {
+    const el = document.getElementById(`wishPrompt_${wid}`);
+    if (!el) return;
+    if (navigator.clipboard) navigator.clipboard.writeText(el.value);
+    toast('已复制发给 AI 助手的二开指令！');
+  }
+
+  async function markWishDone(wid) {
+    const r = await api(`/api/wishes/${encodeURIComponent(wid)}/status`, { method: 'POST', body: { status: 'done' } });
+    if (r.ok) {
+      toast('已标记完成并记入版本日志！');
+      await loadAllMeta();
+      openWishModal();
+    }
+  }
+
+  let _cmdItems = [];
+  function openCmdPalette() {
+    const bd = document.getElementById('cmdPaletteBackdrop');
+    const inp = document.getElementById('cmdPaletteInput');
+    if (!bd) return;
+    bd.classList.remove('hidden');
+    if (inp) {
+      inp.value = '';
+      inp.focus();
+    }
+    runCmdSearch('');
+  }
+
+  function closeCmdPalette() {
+    const bd = document.getElementById('cmdPaletteBackdrop');
+    if (bd) bd.classList.add('hidden');
+  }
+
+  async function runCmdSearch(q) {
+    const box = document.getElementById('cmdPaletteResults');
+    if (!box) return;
+    const res = await api(`/api/search?q=${encodeURIComponent(q || '')}`);
+    _cmdItems = (res && res.results) || [];
+    if (!_cmdItems.length) {
+      box.innerHTML = '<div class="muted" style="text-align:center;padding:24px;">没搜到相关部门、员工、技能或工作流</div>';
+      return;
+    }
+    box.innerHTML = _cmdItems.map((it, i) => `
+      <button type="button" class="cmd-row ${i === 0 ? 'is-active' : ''}" onclick="AOC.execCmdResult(${i})">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <span style="font-size:16px;">${esc(it.icon || '✦')}</span>
+          <div style="min-width:0;">
+            <div style="font-weight:600;font-size:13.5px;color:var(--text-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.title)}</div>
+            <div class="muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.sub || '')}</div>
+          </div>
+        </div>
+        <span class="badge-soft">${esc(it.group)}</span>
+      </button>
+    `).join('');
+  }
+
+  async function execCmdResult(idx) {
+    const it = _cmdItems[idx];
+    closeCmdPalette();
+    if (!it) return;
+    if (it.action_type === 'module') await switchTab('plugin', it.target_id);
+    else if (it.action_type === 'capability') await openCapabilityFor(it.target_id);
+    else if (it.action_type === 'workflow') await openWorkflowsTab(it.target_id);
+    else await switchTab(it.tab || 'home');
+  }
+
+  function _getDefaultNavPrefs() {
+    return [
+      { id: 'home', label: '首页 · 对话中枢', icon: '✦', visible: true, locked: true },
+      { id: 'chatroom', label: '消息与交接', icon: '💬', visible: true, locked: false },
+      { id: 'office', label: '赛博办公室', icon: '🏢', visible: true, locked: false },
+      { id: 'workforce', label: '团队能力与工作流', icon: '🧬', visible: true, locked: false },
+      { id: 'plugins', label: '部门市场', icon: '🏬', visible: true, locked: false },
+    ];
+  }
+
+  function _loadNavPrefs() {
+    const def = _getDefaultNavPrefs();
+    try {
+      const saved = JSON.parse(localStorage.getItem('aoc_nav_prefs') || '[]');
+      if (!Array.isArray(saved) || !saved.length) return def;
+      const byId = {};
+      def.forEach((d) => { byId[d.id] = d; });
+      const out = [];
+      saved.forEach((s) => {
+        if (s && byId[s.id]) {
+          out.push(Object.assign({}, byId[s.id], { visible: byId[s.id].locked ? true : s.visible !== false }));
+          delete byId[s.id];
+        }
+      });
+      Object.values(byId).forEach((rem) => out.push(rem));
+      return out;
+    } catch {
+      return def;
+    }
+  }
+
+  function applyNavPrefs() {
+    const grp = document.getElementById('coreNavGroup');
+    if (!grp) return;
+    const prefs = _loadNavPrefs();
+    prefs.forEach((p) => {
+      const btn = grp.querySelector(`.nav-btn[data-tab="${p.id}"]`);
+      if (btn) {
+        btn.classList.toggle('hidden', !p.visible);
+        grp.appendChild(btn);
+      }
+    });
+  }
+
+  let _dragNavState = { listType: '', fromIdx: -1 };
+
+  function openNavPrefsModal() {
+    const prefs = _loadNavPrefs();
+    const offices = Array.isArray(state.officeTree) ? state.officeTree : [];
+    openModal(`
+      <h3 style="margin:0 0 6px;">🎛️ 自定义左侧菜单顺序与显隐</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">直接按住右侧 <strong>⋮⋮</strong> 或整行上下拖拽，即可顺手重排左侧栏顺序。</p>
+      <div class="muted" style="font-size:11.5px;font-weight:700;margin-bottom:6px;">主工作台导航</div>
+      <div id="navPrefsList" style="display:flex;flex-direction:column;gap:7px;">
+        ${prefs.map((p, idx) => `
+          <div class="nav-pref-row" draggable="${p.locked ? 'false' : 'true'}" data-list="core" data-idx="${idx}" data-np-id="${esc(p.id)}">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="nav-drag-handle">${p.locked ? '🔒' : '⋮⋮'}</span>
+              <span>${esc(p.icon)}</span>
+              <strong style="font-size:13.5px;">${esc(p.label)}</strong>
+              ${p.locked ? '<span class="badge-soft">固定置顶</span>' : ''}
+            </div>
+            <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;">
+              <input type="checkbox" ${p.visible ? 'checked' : ''} ${p.locked ? 'disabled' : ''} onchange="AOC.toggleNavPrefVis('${esc(p.id)}', this.checked)" /> 显示
+            </label>
+          </div>
+        `).join('')}
+      </div>
+      ${offices.length > 1 ? `
+        <div class="muted" style="font-size:11.5px;font-weight:700;margin:14px 0 6px;">已开张一级办公室排序（拖拽调整）</div>
+        <div id="navOfficePrefsList" style="display:flex;flex-direction:column;gap:7px;">
+          ${offices.map((o, idx) => `
+            <div class="nav-pref-row" draggable="true" data-list="office" data-idx="${idx}" data-suite-id="${esc(o.id)}">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="nav-drag-handle">⋮⋮</span>
+                <span>${esc(o.icon)}</span>
+                <strong style="font-size:13.5px;">${esc(o.name)}</strong>
+              </div>
+              <span class="muted" style="font-size:11.5px;">${(o.modules || []).length} 项配置</span>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+      <div style="display:flex;justify-content:space-between;margin-top:16px;">
+        <button type="button" class="btn btn-ghost" onclick="localStorage.removeItem('aoc_nav_prefs');AOC.applyNavPrefs();AOC.closeModal();AOC.toast('已恢复默认菜单')">恢复默认</button>
+        <button type="button" class="btn btn-primary" onclick="AOC.closeModal()">完成</button>
+      </div>
+    `);
+
+    document.querySelectorAll('.nav-pref-row[draggable="true"]').forEach((row) => {
+      row.addEventListener('dragstart', (e) => {
+        _dragNavState = { listType: row.dataset.list, fromIdx: Number(row.dataset.idx) };
+        row.classList.add('is-dragging');
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+      });
+      row.addEventListener('dragend', () => {
+        document.querySelectorAll('.nav-pref-row').forEach((r) => r.classList.remove('is-dragging', 'is-drag-over-top', 'is-drag-over-bottom'));
+        _dragNavState = { listType: '', fromIdx: -1 };
+      });
+      row.addEventListener('dragover', (e) => {
+        if (_dragNavState.listType !== row.dataset.list) return;
+        const toIdx = Number(row.dataset.idx);
+        if (row.dataset.list === 'core' && toIdx === 0) return;
+        e.preventDefault();
+        const rect = row.getBoundingClientRect();
+        const isTop = (e.clientY - rect.top) < rect.height / 2;
+        row.classList.toggle('is-drag-over-top', isTop);
+        row.classList.toggle('is-drag-over-bottom', !isTop);
+      });
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('is-drag-over-top', 'is-drag-over-bottom');
+      });
+      row.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        if (_dragNavState.listType !== row.dataset.list) return;
+        const fromIdx = _dragNavState.fromIdx;
+        const toIdx = Number(row.dataset.idx);
+        if (fromIdx < 0 || fromIdx === toIdx) return;
+        if (row.dataset.list === 'core') {
+          if (fromIdx === 0 || toIdx === 0) return;
+          const arr = _loadNavPrefs();
+          const [moved] = arr.splice(fromIdx, 1);
+          arr.splice(toIdx, 0, moved);
+          localStorage.setItem('aoc_nav_prefs', JSON.stringify(arr));
+          applyNavPrefs();
+          openNavPrefsModal();
+        } else if (row.dataset.list === 'office') {
+          const arr = (state.officeTree || []).slice();
+          const [moved] = arr.splice(fromIdx, 1);
+          arr.splice(toIdx, 0, moved);
+          const r = await api('/api/departments/reorder', { method: 'POST', body: { suite_ids: arr.map((x) => x.id) } });
+          if (r.ok && r.office_tree) {
+            state.officeTree = r.office_tree;
+            renderPluginNav();
+            openNavPrefsModal();
+          }
+        }
+      });
+    });
+  }
+
+  function toggleNavPrefVis(id, visible) {
+    const prefs = _loadNavPrefs();
+    const item = prefs.find((p) => p.id === id);
+    if (item && !item.locked) item.visible = !!visible;
+    localStorage.setItem('aoc_nav_prefs', JSON.stringify(prefs));
+    applyNavPrefs();
+  }
+
+  async function jumpToAzhaoConsult(prefillText) {
+    const q = prefillText || (document.getElementById('pmQuickInp') ? document.getElementById('pmQuickInp').value.trim() : '');
+    const azhao = state.employees.find((e) => e.alias === '阿招');
+    if (!azhao) return toast('未找到人力总监阿招，请刷新重试');
+    if (q) localStorage.setItem('aoc.draft.' + `dm:admin:${azhao.id}`, q);
+    await openDmWith(azhao.id);
+    const inp = document.getElementById('deskMsgInput');
+    if (inp) {
+      if (q) inp.value = q;
+      else if (!inp.value.trim()) inp.placeholder = '告诉阿招你的业务场景（例：帮我规划一个拼多多售后与打包部门）...';
+      inp.focus();
+    }
+  }
+
+  function openCreateSuiteModal() {
+    const empChecks = state.employees.map((e) => `
+      <label class="suite-chip" style="cursor:pointer;">
+        <input type="checkbox" class="cs-emp-chk" value="${esc(e.alias)}" />
+        <span>${esc(e.badge_icon)} ${esc(e.alias)}</span>
+      </label>
+    `).join('');
+    const modChecks = state.plugins.map((p) => `
+      <label class="suite-chip" style="cursor:pointer;">
+        <input type="checkbox" class="cs-mod-chk" value="${esc(p.id)}" />
+        <span>${esc(p.icon)} ${esc(p.name)}</span>
+      </label>
+    `).join('');
+    openModal(`
+      <h3 style="margin:0 0 6px;">🏢 新建自定义办公室</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">创建一间专职一级办公室，可顺便挂上坐镇员工和现成模块，立即出现在左侧栏。</p>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;gap:8px;">
+          <input id="csIconInp" class="inp" style="width:72px;text-align:center;" value="🏢" placeholder="图标" />
+          <input id="csNameInp" class="inp" style="flex:1;" placeholder="办公室名称（例：客服售后室）" />
+        </div>
+        <input id="csTagInp" class="inp" placeholder="一句话说明这间办公室负责什么（选填）" />
+        <div>
+          <div class="suite-row-lbl">👤 选择进驻员工（可多选）</div>
+          <div class="suite-pills">${empChecks}</div>
+        </div>
+        <div>
+          <div class="suite-row-lbl">🛋️ 配好哪些办公工具（二级菜单）</div>
+          <div class="suite-pills">${modChecks}</div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+          <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">取消</button>
+          <button type="button" class="btn btn-primary" onclick="AOC.submitCreateSuite()">确认建好办公室</button>
+        </div>
+      </div>
+    `);
+  }
+
+  async function submitCreateSuite() {
+    const name = document.getElementById('csNameInp').value.trim();
+    const icon = document.getElementById('csIconInp').value.trim() || '🏢';
+    const tagline = document.getElementById('csTagInp').value.trim();
+    const empAliases = Array.from(document.querySelectorAll('.cs-emp-chk:checked')).map((c) => c.value);
+    const modIds = Array.from(document.querySelectorAll('.cs-mod-chk:checked')).map((c) => c.value);
+    const res = await api('/api/departments/custom', {
+      method: 'POST',
+      body: { name, icon, tagline, employee_aliases: empAliases, module_ids: modIds, auto_open: true },
+    });
+    if (!res.ok) return toast(res.error || '新建失败');
+    closeModal();
+    toast(`新办公室「${name}」已进驻左侧栏！`);
+    await loadAllMeta();
+  }
+
+  async function deleteCustomSuite(suiteId) {
+    const res = await api(`/api/departments/custom/${encodeURIComponent(suiteId)}/delete`, { method: 'POST', body: {} });
+    if (!res.ok) return toast(res.error || '删除失败');
+    toast('已删除自定义办公室');
+    await loadAllMeta();
+  }
+
+  function openCreateModuleModal() {
+    const suiteOpts = state.departments.map((d) => `<option value="${esc(d.id)}">${esc(d.icon)} ${esc(d.name)}</option>`).join('');
+    openModal(`
+      <h3 style="margin:0 0 6px;">🛋️ 零代码新建办公模块</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">挑一个通用模板（台账清单 / 推进看板 / 外嵌网页），不用写一行代码即可挂进左侧二级菜单。</p>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;gap:8px;">
+          <input id="cmIconInp" class="inp" style="width:72px;text-align:center;" value="🧩" />
+          <input id="cmNameInp" class="inp" style="flex:1;" placeholder="模块名称（例：客户车贴报价表）" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label class="muted" style="font-size:11.5px;">放到哪间办公室下</label>
+            <select id="cmSuiteSel" class="inp">${suiteOpts}</select>
+          </div>
+          <div>
+            <label class="muted" style="font-size:11.5px;">交互模板类型</label>
+            <select id="cmTplSel" class="inp" onchange="document.getElementById('cmEmbedBox').classList.toggle('hidden', this.value!=='embed')">
+              <option value="table">📋 清单台账表（记一笔/打勾）</option>
+              <option value="kanban">🗂️ 推进看板（待处理/进行中/完成）</option>
+              <option value="embed">🌐 外嵌网页工具（iframe）</option>
+            </select>
+          </div>
+        </div>
+        <div id="cmEmbedBox" class="hidden">
+          <input id="cmExtUrlInp" class="inp" placeholder="外部工具链接（https://...）" />
+        </div>
+        <input id="cmDescInp" class="inp" placeholder="一句话说明这个模块用来做什么（选填）" />
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+          <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">取消</button>
+          <button type="button" class="btn btn-primary" onclick="AOC.submitCreateModule()">⚡ 立即生成并打开</button>
+        </div>
+      </div>
+    `);
+  }
+
+  async function submitCreateModule() {
+    const name = document.getElementById('cmNameInp').value.trim();
+    const icon = document.getElementById('cmIconInp').value.trim() || '🧩';
+    const suiteId = document.getElementById('cmSuiteSel').value;
+    const tplType = document.getElementById('cmTplSel').value;
+    const extUrl = document.getElementById('cmExtUrlInp') ? document.getElementById('cmExtUrlInp').value.trim() : '';
+    const desc = document.getElementById('cmDescInp').value.trim();
+    const res = await api('/api/modules/custom', {
+      method: 'POST',
+      body: { name, icon, suite_id: suiteId, template_type: tplType, external_url: extUrl, description: desc, auto_enable: true },
+    });
+    if (!res.ok) return toast(res.error || '生成失败');
+    closeModal();
+    toast(`自定义模块「${name}」已生成并挂入左栏！`);
+    await loadAllMeta();
+    if (res.plugin && res.plugin.id) await switchTab('plugin', res.plugin.id);
+  }
+
+  async function deleteCustomModule(modId) {
+    const res = await api(`/api/modules/custom/${encodeURIComponent(modId)}/delete`, { method: 'POST', body: {} });
+    if (!res.ok) return toast(res.error || '删除失败');
+    toast('已删除自定义模块');
+    await loadAllMeta();
+    await switchTab('plugins');
+  }
+
+  async function openDeployCaptainModal() {
+    openModal('<div class="muted" style="padding:20px;text-align:center;">🏗️ 装修队队长正在查看当前主机环境...</div>');
+    const info = await api('/api/deploy-captain/info');
+    if (!info.ok) return toast('获取部署环境信息失败');
+    openModal(`
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h3 style="margin:0;">🏗️ 办公室装修队队长 · 本地/云服务器部署向导</h3>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.closeModal()">关闭</button>
+      </div>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">把下面任一指令直接发给你的 AI 助手（Antigravity / Codex / Claude Code / Cursor / 豆包等），它就会先问你有没有云服务器，再全自动帮你装修好这间工作室。</p>
+
+      <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);font-size:12px;margin-bottom:12px;display:flex;flex-wrap:wrap;gap:12px;">
+        <span>💻 系统：<strong>${esc(info.os_name)}</strong></span>
+        <span>🐍 Python：<strong>${esc(info.python_version)}</strong></span>
+        <span>📶 局域网/当前访问：<strong>${esc(info.lan_url)}</strong></span>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong style="font-size:13px;">🏠 模式一：不确定 / 让 AI 先问我有没有服务器（最推荐）</strong>
+          <button type="button" class="btn btn-sm btn-primary" onclick="AOC.copyDeployPrompt('dcPromptCaptain')">一键复制给 AI</button>
+        </div>
+        <textarea id="dcPromptCaptain" class="textarea" rows="5" readonly style="font-size:12px;line-height:1.5;">${esc(info.prompt_captain)}</textarea>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong style="font-size:13px;">☁️ 模式二：我已经有云服务器，填好 IP 直接让 AI 上架</strong>
+          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.copyDeployPrompt('dcPromptCloud')">复制云服务器模板</button>
+        </div>
+        <textarea id="dcPromptCloud" class="textarea" rows="5" readonly style="font-size:12px;line-height:1.5;">${esc(info.prompt_cloud_quick)}</textarea>
+      </div>
+    `);
+  }
+
+  function copyDeployPrompt(elId) {
+    const el = document.getElementById(elId);
+    if (el && navigator.clipboard) {
+      navigator.clipboard.writeText(el.value);
+      toast('已复制到剪贴板，可以直接粘贴发给 AI 或朋友！');
+    }
+  }
+
+  /* ==================== Workforce & 5-Zone Talent Market (Helper Modals) ==================== */
   function setMarketCat(cat) {
     state.marketCat = cat;
-    renderMarket();
   }
 
   async function onboardMarket(templateKey) {
@@ -1182,6 +2549,7 @@
     if (!res.ok) return toast(res.error || '上岗失败');
     toast(`「${res.employee.alias}」已入驻办公室并向你打招呼！`);
     await loadAllMeta();
+    if (res.recommendations) openSuiteRecommendModal(res.employee, res.recommendations);
   }
 
   async function onboardMarketByAlias(alias) {
@@ -1229,28 +2597,6 @@
         ${t.onboarded ? '' : `<button type="button" class="btn btn-primary" onclick="AOC.closeModal();AOC.onboardMarket('${esc(t.template_key)}')">⚡ 立即上岗</button>`}
       </div>
     `);
-  }
-
-  function renderRoster() {
-    document.getElementById('rosterGrid').innerHTML = state.employees.map((e) => `
-      <div class="bento-card" style="display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
-        <div>
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <span class="badge-soft">${esc(e.department_name)}</span>
-            <span class="badge-soft badge-blue num">${e.memory_count} 条经验</span>
-          </div>
-          <h3 style="margin:8px 0 2px;font-size:16px;">${esc(e.badge_icon)} ${esc(e.alias)}（${esc(e.real_name)}）</h3>
-          <div class="muted" style="font-size:12.5px;">${esc(e.title)}</div>
-          <p style="font-size:12.5px;color:var(--text-2);margin:8px 0 0;">${esc(e.duties)}</p>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openDmWith('${esc(e.id)}')">💬 对话</button>
-          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openEmpMemoryModal('${esc(e.id)}')">📒 工作经验</button>
-          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.exportTemplate('${esc(e.id)}')">📤 分享给朋友</button>
-          ${['阿秘', '阿招'].includes(e.alias) ? '' : `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.archiveEmp('${esc(e.id)}','${esc(e.alias)}')">停用</button>`}
-        </div>
-      </div>
-    `).join('');
   }
 
   function fillChatRecruit(txt) {
@@ -1306,7 +2652,7 @@
     document.getElementById('chatRecruitDraftBox').classList.add('hidden');
     state.chatDraftObj = null;
     await loadAllMeta();
-    document.querySelector('#wfSubSeg .seg-btn[data-sub="roster"]').click();
+    await openCapabilityFor(res.employee.id);
   }
 
   async function submitRecruitForm(e) {
@@ -1330,7 +2676,7 @@
     toast(`新员工「${res.employee.alias}」已落座！`);
     e.target.reset();
     await loadAllMeta();
-    document.querySelector('#wfSubSeg .seg-btn[data-sub="roster"]').click();
+    await openCapabilityFor(res.employee.id);
   }
 
   async function exportTemplate(agentId) {
@@ -1893,6 +3239,41 @@
     openEmpMemoryModal,
     deleteMemoryModal,
     decideApprovalModal,
+    setStoreFilter,
+    activateDepartment,
+    deactivateDepartment,
+    toggleOfficeNavGroup,
+    openCapabilityFor,
+    selectCapEmp,
+    toggleCapSkill,
+    deleteCapSkill,
+    deleteCapMemory,
+    decideCapApproval,
+    openWorkflowsTab,
+    fillWfEdit,
+    openRunWorkflowModal,
+    openWorkflowQuickPicker,
+    confirmSuiteRecommend,
+    toggleDesktopSidebar,
+    openChangelogModal,
+    openWishModal,
+    copyWishPrompt,
+    markWishDone,
+    openCmdPalette,
+    closeCmdPalette,
+    execCmdResult,
+    openNavPrefsModal,
+    toggleNavPrefVis,
+    applyNavPrefs,
+    jumpToAzhaoConsult,
+    openCreateSuiteModal,
+    submitCreateSuite,
+    deleteCustomSuite,
+    openCreateModuleModal,
+    submitCreateModule,
+    deleteCustomModule,
+    openDeployCaptainModal,
+    copyDeployPrompt,
     setMarketCat,
     onboardMarket,
     onboardMarketByAlias,

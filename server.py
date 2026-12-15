@@ -22,11 +22,14 @@ if BASE_DIR not in sys.path:
 
 from core import (
     cogmem_gherkin,
+    custom_builder,
     cyber_office,
     db,
     hr_workforce,
     im_collab,
     llm_gateway,
+    org_capabilities,
+    studio_os,
 )
 from core.plugin_loader import PluginManager
 
@@ -58,7 +61,9 @@ def bootstrap_system() -> None:
             hr_workforce.init_hr_schema(conn)
             im_collab.init_im_schema(conn)
             cyber_office.init_office_schema(conn)
+            studio_os.init_studio_os_schema(conn)
             hr_workforce.bootstrap_core_employees(conn)
+            org_capabilities.bootstrap_capabilities(conn)
         finally:
             conn.close()
     PLUGIN_MANAGER.discover_and_load()
@@ -204,6 +209,42 @@ def _build_builtin_mcp_tools() -> list[dict[str, Any]]:
             finally:
                 conn.close()
 
+    def _t_log_changelog(args: dict[str, Any]) -> dict[str, Any]:
+        with db.DB_LOCK:
+            conn = db.get_db()
+            try:
+                entry = studio_os.log_changelog_entry(
+                    conn,
+                    title=str(args.get("title") or "自定义进化更新"),
+                    items=args.get("items") or [str(args.get("summary") or "完成一次工作台自进化")],
+                    version=str(args.get("version") or ""),
+                    author=str(args.get("author") or "外部AI辅助定制"),
+                )
+                return {"ok": True, "entry": entry}
+            finally:
+                conn.close()
+
+    def _t_list_suites(args: dict[str, Any]) -> dict[str, Any]:
+        with db.DB_LOCK:
+            conn = db.get_db()
+            try:
+                return {
+                    "ok": True,
+                    "suites": org_capabilities.list_department_suites(conn, PLUGIN_MANAGER),
+                    "workflows": org_capabilities.list_workflows(conn),
+                }
+            finally:
+                conn.close()
+
+    def _t_activate_suite(args: dict[str, Any]) -> dict[str, Any]:
+        sid = str(args.get("suite_id") or "").strip()
+        with db.DB_LOCK:
+            conn = db.get_db()
+            try:
+                return org_capabilities.activate_department_suite(conn, PLUGIN_MANAGER, sid)
+            finally:
+                conn.close()
+
     return [
         {
             "name": "list_digital_employees",
@@ -283,6 +324,37 @@ def _build_builtin_mcp_tools() -> list[dict[str, Any]]:
             },
             "handler": _t_onboard_market,
         },
+        {
+            "name": "log_studio_changelog",
+            "description": "写入一条工作台自进化版本说明记录（修改插件、员工、工作流或界面后调用）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "version": {"type": "string"},
+                    "author": {"type": "string"},
+                    "items": {"type": "array", "items": {"type": "object"}},
+                },
+                "required": ["title"],
+            },
+            "handler": _t_log_changelog,
+        },
+        {
+            "name": "list_department_suites",
+            "description": "列出预制部门套件与已成型工作流列表",
+            "inputSchema": {"type": "object", "properties": {}},
+            "handler": _t_list_suites,
+        },
+        {
+            "name": "activate_department_suite",
+            "description": "一键开张指定预制部门（配齐员工、配套工作模块与成型工作流）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"suite_id": {"type": "string", "description": "如 suite_commerce_fin / suite_maker / suite_media / suite_gov_edu"}},
+                "required": ["suite_id"],
+            },
+            "handler": _t_activate_suite,
+        },
     ]
 
 
@@ -327,7 +399,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             ctype = "application/octet-stream"
         with open(filepath, "rb") as f:
             data = f.read()
-        cache = "no-store" if filepath.endswith(".html") else "public, max-age=300"
+        cache = "no-store"
         self._send_bytes(200, data, ctype, cache=cache)
 
     def _read_json_body(self) -> dict[str, Any]:
@@ -412,7 +484,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "1.0.0",
+                    "version": studio_os.APP_VERSION,
                     "studio_name": sname,
                     "active_employees": emp_cnt,
                     "llm_configured": llm_gateway.is_llm_ready("primary"),
@@ -425,7 +497,26 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             u = self._current_user()
             return self._send_json(200, {"ok": True, "authenticated": bool(u), "user": u})
 
+        if path == "/api/calendar.ics":
+            from modules.schedule_todos import backend as sched_mod
+            tok = str((query.get("token") or [""])[0]).strip()
+            st, body_txt = sched_mod.render_ics_calendar(tok)
+            if st != 200:
+                return self._send_bytes(st, body_txt.encode("utf-8"), "text/plain; charset=utf-8")
+            return self._send_bytes(200, body_txt.encode("utf-8"), "text/calendar; charset=utf-8")
+
+        if path == "/api/ext/schedule_todos/dida/callback":
+            from modules.schedule_todos import backend as sched_mod
+            st, html_txt, ctype = sched_mod.handle_dida_oauth_callback(query, self.headers.get("Host") or "127.0.0.1:3100")
+            return self._send_bytes(st, html_txt.encode("utf-8"), ctype)
+
         # Authenticated routes below
+        if path == "/api/hooks/schedule":
+            from modules.schedule_todos import backend as sched_mod
+            tok = str((query.get("token") or [""])[0] or self.headers.get("X-Hook-Token") or "").strip()
+            st, res = sched_mod.handle_public_webhook(tok, body)
+            return self._send_json(st, res)
+
         user = self._require_auth()
         if not user:
             return
@@ -444,6 +535,10 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                         conn.execute("SELECT COUNT(*) FROM im_messages WHERE sender_type = 'human'").fetchone()[0]
                     )
                     plugins_list = PLUGIN_MANAGER.list_plugins(conn)
+                    departments = org_capabilities.list_department_suites(conn, PLUGIN_MANAGER)
+                    office_tree = org_capabilities.build_sidebar_office_tree(conn, PLUGIN_MANAGER)
+                    workflows = org_capabilities.list_workflows(conn)
+                    changelog_info = studio_os.list_changelog(conn, limit=5)
                 finally:
                     conn.close()
             step_profile = bool(not user.get("must_change_pwd") or settings.get("studio_name", "我的数字工作室") != "我的数字工作室")
@@ -461,15 +556,112 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
+                    "app_version": f"v{studio_os.APP_VERSION}",
+                    "latest_version": changelog_info["latest_version"],
                     "settings": settings,
                     "employees": employees,
                     "market": market,
                     "plugins": plugins_list,
+                    "departments": departments,
+                    "office_tree": office_tree,
+                    "workflows": workflows,
                     "office": office,
                     "pending_approvals": pending_approvals,
                     "onboarding_progress": onboarding_progress,
                 },
             )
+
+        if path == "/api/departments":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "departments": org_capabilities.list_department_suites(conn, PLUGIN_MANAGER),
+                            "office_tree": org_capabilities.build_sidebar_office_tree(conn, PLUGIN_MANAGER),
+                        },
+                    )
+                finally:
+                    conn.close()
+
+        if path == "/api/workflows":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, {"ok": True, "workflows": org_capabilities.list_workflows(conn)})
+                finally:
+                    conn.close()
+
+        if path == "/api/changelog":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    data = studio_os.list_changelog(conn)
+                    data["ok"] = True
+                    return self._send_json(200, data)
+                finally:
+                    conn.close()
+
+        if path == "/api/deploy-captain/info":
+            return self._send_json(200, studio_os.get_deploy_captain_info(self.headers.get("Host") or ""))
+
+        if path == "/api/wishes":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, {"ok": True, "wishes": studio_os.list_wishes(conn)})
+                finally:
+                    conn.close()
+
+        if path == "/api/search":
+            q = str((query.get("q") or [""])[0]).strip()
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, studio_os.global_search(conn, PLUGIN_MANAGER, q))
+                finally:
+                    conn.close()
+
+        if path == "/api/backup/export":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    snap = studio_os.export_studio_backup(conn)
+                finally:
+                    conn.close()
+            if (query.get("download") or ["0"])[0] == "1":
+                raw = json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="agent-office-backup.json"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            return self._send_json(200, {"ok": True, "backup": snap})
+
+        if path.startswith("/api/employees/") and path.endswith("/capabilities"):
+            aid = path.split("/")[3]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.get_employee_capabilities(conn, PLUGIN_MANAGER, aid)
+                    return self._send_json(200 if res.get("ok") else 404, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/employees/") and path.endswith("/recommendations"):
+            aid = path.split("/")[3]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    recs = org_capabilities.get_employee_recommendations(conn, PLUGIN_MANAGER, aid)
+                    recs["ok"] = True
+                    return self._send_json(200, recs)
+                finally:
+                    conn.close()
 
         if path == "/api/plugins":
             with db.DB_LOCK:
@@ -479,23 +671,14 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 finally:
                     conn.close()
 
-        if path == "/api/plugins/toggle":
-            pid = str(body.get("plugin_id") or "").strip()
-            enabled = bool(body.get("enabled", True))
-            with db.DB_LOCK:
-                conn = db.get_db()
-                try:
-                    res = PLUGIN_MANAGER.set_plugin_enabled(conn, pid, enabled)
-                    return self._send_json(200 if res.get("ok") else 404, res)
-                finally:
-                    conn.close()
-
         if path.startswith("/api/ext/"):
             rest = path[len("/api/ext/"):]
             parts = rest.split("/", 1)
             pid = parts[0]
             sub = "/" + (parts[1] if len(parts) > 1 else "")
-            status, payload, ctype = PLUGIN_MANAGER.dispatch_route("GET", pid, sub, query, {}, user)
+            q_with_host = dict(query)
+            q_with_host["_host"] = [self.headers.get("Host") or "127.0.0.1:3100"]
+            status, payload, ctype = PLUGIN_MANAGER.dispatch_route("GET", pid, sub, q_with_host, {}, user)
             if ctype != "application/json":
                 return self._send_bytes(status, str(payload).encode("utf-8"), ctype)
             return self._send_json(status, payload)
@@ -639,6 +822,12 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 extra_headers=[("Set-Cookie", "aoc_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")],
             )
 
+        if path == "/api/hooks/schedule":
+            from modules.schedule_todos import backend as sched_mod
+            tok = str((query.get("token") or [""])[0] or self.headers.get("X-Hook-Token") or "").strip()
+            st, res = sched_mod.handle_public_webhook(tok, body)
+            return self._send_json(st, res)
+
         user = self._require_auth()
         if not user:
             return
@@ -717,14 +906,258 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             parts = rest.split("/", 1)
             pid = parts[0]
             sub = "/" + (parts[1] if len(parts) > 1 else "")
-            status, payload, _ = PLUGIN_MANAGER.dispatch_route("POST", pid, sub, query, body, user)
+            q_with_host = dict(query)
+            q_with_host["_host"] = [self.headers.get("Host") or "127.0.0.1:3100"]
+            status, payload, _ = PLUGIN_MANAGER.dispatch_route("POST", pid, sub, q_with_host, body, user)
             return self._send_json(status, payload)
+
+        if path == "/api/departments/activate":
+            sid = str(body.get("suite_id") or "").strip()
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.activate_department_suite(conn, PLUGIN_MANAGER, sid, actor_username=user["username"])
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/departments/deactivate":
+            sid = str(body.get("suite_id") or "").strip()
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.deactivate_department_suite(conn, PLUGIN_MANAGER, sid)
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/departments/reorder":
+            sids = body.get("suite_ids") if isinstance(body.get("suite_ids"), list) else []
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.reorder_opened_suites(conn, PLUGIN_MANAGER, sids)
+                    return self._send_json(200, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/departments/custom":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = custom_builder.create_custom_suite(
+                        conn,
+                        PLUGIN_MANAGER,
+                        name=str(body.get("name") or ""),
+                        icon=str(body.get("icon") or "🏢"),
+                        tagline=str(body.get("tagline") or ""),
+                        employee_aliases=body.get("employee_aliases") if isinstance(body.get("employee_aliases"), list) else [],
+                        module_ids=body.get("module_ids") if isinstance(body.get("module_ids"), list) else [],
+                        auto_open=bool(body.get("auto_open", True)),
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/departments/custom/") and path.endswith("/delete"):
+            sid = path.split("/")[4]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = custom_builder.delete_custom_suite(conn, PLUGIN_MANAGER, sid)
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/modules/custom":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = custom_builder.create_custom_module(
+                        conn,
+                        PLUGIN_MANAGER,
+                        name=str(body.get("name") or ""),
+                        icon=str(body.get("icon") or "🧩"),
+                        suite_id=str(body.get("suite_id") or "suite_hq"),
+                        template_type=str(body.get("template_type") or "table"),
+                        description=str(body.get("description") or ""),
+                        paired_agents=body.get("paired_agents") if isinstance(body.get("paired_agents"), list) else [],
+                        fields=body.get("fields") if isinstance(body.get("fields"), list) else [],
+                        external_url=str(body.get("external_url") or ""),
+                        auto_enable=bool(body.get("auto_enable", True)),
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/modules/custom/") and path.endswith("/delete"):
+            mid = path.split("/")[4]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = custom_builder.delete_custom_module(conn, PLUGIN_MANAGER, mid)
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/employees/") and path.endswith("/equip-office"):
+            aid = path.split("/")[3]
+            mod_ids = body.get("module_ids") or []
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.equip_employee_office(conn, PLUGIN_MANAGER, aid, list(mod_ids))
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/chat/dispatch":
+            text = str(body.get("content") or body.get("text") or "").strip()
+            if not text:
+                return self._send_json(400, {"ok": False, "error": "写一句要交代的事吧"})
+            allow_onboard = bool(body.get("auto_onboard", True))
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    mentions = im_collab._parse_mention_targets(conn, text)
+                    if mentions:
+                        target_emp = mentions[0]
+                        route_meta = {"auto_onboarded": False, "matched_keywords": [target_emp["alias"]]}
+                    else:
+                        route_meta = hr_workforce.route_best_specialist(
+                            conn, text, allow_auto_onboard=allow_onboard, actor_username=user["username"]
+                        )
+                        target_emp = route_meta.get("employee")
+                finally:
+                    conn.close()
+            if not target_emp:
+                return self._send_json(400, {"ok": False, "error": "暂无可用数字员工"})
+            room_id = f"dm:{user['username']}:{target_emp['id']}"
+            chat_res = im_collab.send_chat_and_reply(
+                room_id=room_id,
+                user_text=text,
+                username=user["username"],
+                display_name=user["display_name"],
+                slot=str(body.get("slot") or "primary"),
+                plugin_context_fn=PLUGIN_MANAGER.build_agent_plugin_context,
+                plugin_manager=PLUGIN_MANAGER,
+            )
+            chat_res["target_employee"] = target_emp
+            chat_res["room_id"] = room_id
+            chat_res["auto_onboarded"] = bool(route_meta.get("auto_onboarded"))
+            return self._send_json(200 if chat_res.get("ok") else 400, chat_res)
+
+        if path.startswith("/api/employees/") and path.endswith("/skills"):
+            aid = path.split("/")[3]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.add_employee_skill_from_text(
+                        conn,
+                        aid,
+                        str(body.get("text") or body.get("content") or ""),
+                        paired_module=str(body.get("paired_module") or ""),
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/employees/") and "/skills/" in path and path.endswith("/toggle"):
+            parts = path.split("/")
+            aid, sid = parts[3], parts[5]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.toggle_employee_skill(conn, aid, sid, bool(body.get("enabled", True)))
+                    return self._send_json(200 if res.get("ok") else 404, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/employees/") and "/skills/" in path and path.endswith("/delete"):
+            parts = path.split("/")
+            aid, sid = parts[3], parts[5]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.delete_employee_skill(conn, aid, sid)
+                    return self._send_json(200 if res.get("ok") else 404, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/workflows/chat-edit":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.conversational_edit_workflow(
+                        conn,
+                        str(body.get("prompt") or body.get("text") or ""),
+                        target_wf_id=str(body.get("target_wf_id") or ""),
+                        actor_username=user["username"],
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/workflows/") and path.endswith("/run"):
+            wid = path.split("/")[3]
+            res = org_capabilities.run_workflow_dispatch(
+                PLUGIN_MANAGER,
+                wid,
+                str(body.get("task") or body.get("brief") or ""),
+                username=user["username"],
+                display_name=user["display_name"],
+            )
+            return self._send_json(200 if res.get("ok") else 400, res)
+
+        if path == "/api/changelog":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    entry = studio_os.log_changelog_entry(
+                        conn,
+                        title=str(body.get("title") or "工作台自定义更新"),
+                        items=body.get("items") or [str(body.get("text") or "")],
+                        version=str(body.get("version") or ""),
+                        author=str(body.get("author") or user["display_name"]),
+                    )
+                    return self._send_json(200, {"ok": True, "entry": entry})
+                finally:
+                    conn.close()
+
+        if path == "/api/wishes":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = studio_os.create_wish(
+                        conn,
+                        category=str(body.get("category") or "功能模块"),
+                        content=str(body.get("content") or ""),
+                        username=user["username"],
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/wishes/") and path.endswith("/status"):
+            wid = path.split("/")[3]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = studio_os.update_wish_status(conn, wid, str(body.get("status") or "done"))
+                    return self._send_json(200 if res.get("ok") else 404, res)
+                finally:
+                    conn.close()
 
         if path == "/api/workforce/route":
             with db.DB_LOCK:
                 conn = db.get_db()
                 try:
-                    res = hr_workforce.route_task(conn, str(body.get("task") or ""))
+                    if body.get("auto_onboard"):
+                        res = hr_workforce.route_best_specialist(
+                            conn, str(body.get("task") or ""), allow_auto_onboard=True, actor_username=user["username"]
+                        )
+                    else:
+                        res = hr_workforce.route_task(conn, str(body.get("task") or ""))
                     res["ok"] = True
                     return self._send_json(200, res)
                 finally:
@@ -777,6 +1210,10 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 conn = db.get_db()
                 try:
                     res = hr_workforce.onboard_from_market(conn, tkey, actor_username=user["username"])
+                    if res.get("ok") and res.get("employee"):
+                        res["recommendations"] = org_capabilities.get_employee_recommendations(
+                            conn, PLUGIN_MANAGER, res["employee"]["id"]
+                        )
                     return self._send_json(200 if res.get("ok") else 400, res)
                 finally:
                     conn.close()
@@ -942,6 +1379,12 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
         body = self._read_json_body()
+        if path == "/api/hooks/schedule":
+            from modules.schedule_todos import backend as sched_mod
+            tok = str((query.get("token") or [""])[0] or self.headers.get("X-Hook-Token") or "").strip()
+            st, res = sched_mod.handle_public_webhook(tok, body)
+            return self._send_json(st, res)
+
         user = self._require_auth()
         if not user:
             return
@@ -1019,7 +1462,7 @@ def run_server(host: str, port: int) -> None:
     bootstrap_system()
     _start_optional_lounge_scheduler()
     srv = ThreadingHTTPServer((host, port), AgentOfficeHandler)
-    print(f"AgentOffice Core v1.0.0 running at http://{host}:{port}/", flush=True)
+    print(f"AgentOffice Core v{studio_os.APP_VERSION} running at http://{host}:{port}/", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

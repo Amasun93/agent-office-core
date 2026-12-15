@@ -1,0 +1,685 @@
+{
+  "suites": [
+    {
+      "id": "suite_hq",
+      "name": "总办秘书室",
+      "icon": "🏛️",
+      "tagline": "日常统筹调度、开会纪要拆待办、岗位扩编与极简界面把关",
+      "employee_keys": ["core_ami", "core_azhao", "core_atai", "core_ashe"],
+      "module_ids": ["schedule_todos", "meeting_notes", "knowledge_docs"],
+      "workflow_ids": ["wf_meeting_closed_loop"],
+      "sort_order": 0
+    },
+    {
+      "id": "suite_maker",
+      "name": "研发造物室",
+      "icon": "🛠️",
+      "tagline": "纯血鸿蒙应用开发、3D打印结构建模、嵌入式硬件调试与打印机/米家设备联动",
+      "employee_keys": ["mkt_ahong", "mkt_amo", "mkt_aqian"],
+      "module_ids": ["smart_devices", "project_board"],
+      "workflow_ids": ["wf_maker_to_shelf", "wf_harmony_ble_dev"],
+      "sort_order": 1
+    },
+    {
+      "id": "suite_commerce_fin",
+      "name": "财务与卖货室",
+      "icon": "💰",
+      "tagline": "耗材与配件成本核算、月度邮箱账单关账、闲鱼高转化防刀运营与客户询单跟进",
+      "employee_keys": ["mkt_azhang", "mkt_axian"],
+      "module_ids": ["easy_ledger", "ai_mailbox", "client_leads"],
+      "workflow_ids": ["wf_monthly_close", "wf_maker_to_shelf"],
+      "sort_order": 2
+    },
+    {
+      "id": "suite_media",
+      "name": "自媒体创作室",
+      "icon": "📣",
+      "tagline": "小红书与短视频选题钩子、3:4高点击封面、黄金剪辑节奏与深度长文创作",
+      "employee_keys": ["mkt_adao", "mkt_atu", "mkt_ajian", "mkt_awen"],
+      "module_ids": ["media_planner"],
+      "workflow_ids": ["wf_viral_content"],
+      "sort_order": 3
+    },
+    {
+      "id": "suite_gov_edu",
+      "name": "公文与教研室",
+      "icon": "📑",
+      "tagline": "大型国企四梁八柱汇报与周报、问题驱动科创课程方案、学生参赛论文底账把关",
+      "employee_keys": ["mkt_abao", "mkt_ake", "mkt_alun"],
+      "module_ids": ["knowledge_docs", "project_board"],
+      "workflow_ids": ["wf_soe_report", "wf_edu_paper"],
+      "sort_order": 4
+    }
+  ],
+  "employee_bundles": {
+    "阿秘": {
+      "suite_id": "suite_hq",
+      "recommended_modules": ["schedule_todos", "meeting_notes"],
+      "skills": [
+        {
+          "name": "会议决议与待办提纯",
+          "icon": "🎙️",
+          "paired_module": "meeting_notes",
+          "summary": "从口述语音文字或长段讨论中提炼结论、卡点与带截止时间的行动项。",
+          "instruction": "提纯会议纪要时固定分三段输出：已拍板结论、待确认卡点、逐人行动清单；含明确时间点的事项顺手写入日程提醒。"
+        },
+        {
+          "name": "日程排期与防撞车提醒",
+          "icon": "📅",
+          "paired_module": "schedule_todos",
+          "summary": "按今天最紧要的3件事排优先级，避免多个截止日撞车。",
+          "instruction": "每天先梳理今天必须主理人拍板的事项，再排紧要推进任务，最后给一句最省力的下一步动作。"
+        },
+        {
+          "name": "全局精准分诊与交接派单",
+          "icon": "🧭",
+          "paired_module": "",
+          "summary": "遇到专业领域问题时自动匹配或转交对应专职同事接力办理。",
+          "instruction": "判断问题涉及硬件、算账、文案或公文后，明确说明由哪位同事接手以及主理人只需确认哪一步。"
+        }
+      ]
+    },
+    "阿招": {
+      "suite_id": "suite_hq",
+      "recommended_modules": ["knowledge_docs"],
+      "skills": [
+        {
+          "name": "一句话扩编与3题挖准岗位边界",
+          "icon": "🧭",
+          "paired_module": "",
+          "summary": "把主理人的一句口头想法变成职责清晰、不碰红线的专职数字员工。",
+          "instruction": "招新时先锁定核心产出、汇报对象和绝不能越过的安全红线，杜绝无意义的娱乐背景描写。"
+        },
+        {
+          "name": "团队工作经验体检与沉淀",
+          "icon": "📒",
+          "paired_module": "",
+          "summary": "把返工教训和聊天叮嘱整理成大白话工作经验，并把底线改动送交主理人把关。",
+          "instruction": "日常叮嘱直接升级工作经验本；涉及核心红线与身份原则变更必须挂起等待主理人确认。"
+        }
+      ]
+    },
+    "阿台": {
+      "suite_id": "suite_hq",
+      "recommended_modules": ["project_board", "knowledge_docs"],
+      "skills": [
+        {
+          "name": "国产大模型网关与报错排查",
+          "icon": "🔌",
+          "paired_module": "",
+          "summary": "定位 DeepSeek、豆包、通义千问等接口密钥、模型名与公网端口连通问题。",
+          "instruction": "先核查 Base URL、API Key 有效性、端口放行与具体报错文本，按最简三步给可执行修复方案。"
+        },
+        {
+          "name": "工作台新模块与自定义能力设计",
+          "icon": "🧩",
+          "paired_module": "project_board",
+          "summary": "把主理人的定制想法拆成独立可插拔的业务模块方案与 AI 开发提示词。",
+          "instruction": "新增功能优先放在独立业务模块目录下，不破坏核心数据库与现有页面结构，保障平滑备份和升级。"
+        }
+      ]
+    },
+    "阿设": {
+      "suite_id": "suite_hq",
+      "recommended_modules": ["project_board"],
+      "skills": [
+        {
+          "name": "信息减法与对话优先体验走查",
+          "icon": "✨",
+          "paired_module": "",
+          "summary": "砍掉冗余表单与程序员黑话，确保小白只靠对话框和少许点击就能办事。",
+          "instruction": "每屏主焦点不超过3个，超过3项的表单优先收进折叠区或改造成一句话对话框输入。"
+        },
+        {
+          "name": "桌面与手机双端自适应精修",
+          "icon": "📱",
+          "paired_module": "",
+          "summary": "检查 390px 手机竖屏与电脑宽屏下的按钮防误触、排版呼吸感和文字对比度。",
+          "instruction": "确保手机端无横向滚动条、触控按钮高度足够、数字采用等宽对齐，动效克制流畅。"
+        }
+      ]
+    },
+    "阿鸿": {
+      "suite_id": "suite_maker",
+      "recommended_modules": ["project_board", "knowledge_docs"],
+      "skills": [
+        {
+          "name": "ArkTS界面与BLE蓝牙收发",
+          "icon": "📱",
+          "paired_module": "project_board",
+          "summary": "按纯血鸿蒙 Stage 模型编写 ArkUI 页面，以及手机与自研硬件的低功耗蓝牙通信。",
+          "instruction": "严格使用 Stage 模型与强类型 ArkTS，同步附带 module.json5 权限声明、完整文件路径和断线重连退避逻辑。"
+        },
+        {
+          "name": "元服务卡片与多端自适应布局",
+          "icon": "🧩",
+          "paired_module": "",
+          "summary": "设计桌面万能卡片（Form Kit）及兼顾手机、平板和车机屏幕的一多布局。",
+          "instruction": "合理拆分 @State / @Prop / @ObservedV2 状态流，避免整页重绘，确保不同断点下不遮挡操作区。"
+        },
+        {
+          "name": "DevEco Studio 编译报错定位",
+          "icon": "🔧",
+          "paired_module": "knowledge_docs",
+          "summary": "快速排查 SDK 版本不匹配、ohpm 依赖与真机调试签名问题。",
+          "instruction": "按核对 build-profile.json5 版本对齐、清理缓存重编、查验真机签名与系统权限三步给出直接解法。"
+        }
+      ]
+    },
+    "阿模": {
+      "suite_id": "suite_maker",
+      "recommended_modules": ["smart_devices", "project_board"],
+      "skills": [
+        {
+          "name": "车改卡扣公差与耐温选材",
+          "icon": "🧱",
+          "paired_module": "smart_devices",
+          "summary": "针对车内高温、震动和卡扣装配场景，给出 PETG/ASA/PA-CF 选材与装配间隙参数。",
+          "instruction": "车内件严禁推荐 PLA（夏季暴晒必软化变形）；默认明确卡扣留缝、壁厚、层高与支撑拆除方向。"
+        },
+        {
+          "name": "打印工时与切片参数预估",
+          "icon": "⏱️",
+          "paired_module": "smart_devices",
+          "summary": "结合打印机速度估算单件/批量打印耗时、支撑耗材损耗和废品率缓冲。",
+          "instruction": "报价与排产前先按摆放方向核算净耗时、耗材克重及 10%~15% 失败率余量，并联动打印机状态看板。"
+        }
+      ]
+    },
+    "阿嵌": {
+      "suite_id": "suite_maker",
+      "recommended_modules": ["smart_devices", "project_board"],
+      "skills": [
+        {
+          "name": "蓝牙串口通信协议设计",
+          "icon": "📡",
+          "paired_module": "smart_devices",
+          "summary": "制定 ESP32 / 单片机与鸿蒙/手机端联调的 BLE UUID、心跳帧与校验格式。",
+          "instruction": "给出清晰的 UUID 定义、指令字节表、CRC 校验与异常超时回退机制，方便软硬件双端对齐测试。"
+        },
+        {
+          "name": "车电与传感器选型排障",
+          "icon": "🔌",
+          "paired_module": "project_board",
+          "summary": "把关 12V 车载供电降压保护、保险丝配置及传感/舵机常见接线坑。",
+          "instruction": "涉及强电或车内长供电接法必须强制提示保险丝、反接保护与断电开关，先保安全后写驱动代码。"
+        }
+      ]
+    },
+    "阿账": {
+      "suite_id": "suite_commerce_fin",
+      "recommended_modules": ["easy_ledger", "ai_mailbox"],
+      "skills": [
+        {
+          "name": "耗材与改装件BOM核算",
+          "icon": "🧮",
+          "paired_module": "easy_ledger",
+          "summary": "逐项拆算克重、电费、五金配件、快递包装与平台手续费，算出保本价与安全利润线。",
+          "instruction": "任何一件报价都要算清直接料本、电费折旧、快递、手续费与售后损耗，低于安全毛利率立刻标黄预警。"
+        },
+        {
+          "name": "月度收支与邮箱账单关账",
+          "icon": "🧾",
+          "paired_module": "ai_mailbox",
+          "summary": "对照邮箱电子账单与随手记账本流水，排查漏记项并生成月度结余关账单。",
+          "instruction": "关账时按收入、成本支出、待核发票和净结余四栏汇总，缺少原始凭证或金额存疑项必须标注[待核]。"
+        },
+        {
+          "name": "随手语音记账自动分类",
+          "icon": "💰",
+          "paired_module": "easy_ledger",
+          "summary": "把一句口头收支准确分进耗材采购、设备折旧、快递运费或成品销售类目。",
+          "instruction": "不混淆个人生活开销与工作室经营流水，每笔入账同时刷新本月净结余提醒。"
+        }
+      ]
+    },
+    "阿闲": {
+      "suite_id": "suite_commerce_fin",
+      "recommended_modules": ["client_leads", "easy_ledger"],
+      "skills": [
+        {
+          "name": "闲鱼高转化防刀文案",
+          "icon": "🏷️",
+          "paired_module": "client_leads",
+          "summary": "写清适配车型年份、耐温材质、实拍细节与定制免退规则，减少无意义砍价与售后扯皮。",
+          "instruction": "标题前15字塞满车型核心搜索词，正文先讲痛点解决再亮参数与发货时效，底部写明非质量不退换边界。"
+        },
+        {
+          "name": "询单跟进与高情商议价应答",
+          "icon": "💬",
+          "paired_module": "client_leads",
+          "summary": "针对“能便宜吗”“会化吗”“多久发”给出不丢单又守利润的话术回复。",
+          "instruction": "先接住买家顾虑，再用材质工艺和实测对比守住价格，有特殊定制需求顺手记入客户询单本。"
+        }
+      ]
+    },
+    "阿导": {
+      "suite_id": "suite_media",
+      "recommended_modules": ["media_planner"],
+      "skills": [
+        {
+          "name": "黄金3秒钩子与口播脚本",
+          "icon": "🎬",
+          "paired_module": "media_planner",
+          "summary": "围绕真实改装痛点或经验干货，写出口语化好上口的单人口播分镜脚本。",
+          "instruction": "开头3秒直接抛冲突或真实效果对比，全篇不读书面腔长句，每段标明对应实拍画面提示。"
+        },
+        {
+          "name": "爆款选题排期与系列规划",
+          "icon": "🗓️",
+          "paired_module": "media_planner",
+          "summary": "把日常研发、踩坑和客户高频问题变成每周可稳定更新的选题池。",
+          "instruction": "一条素材拆成“过程花絮 + 成品展示 + 避坑答疑”三个角度复用，写入选题排期表。"
+        }
+      ]
+    },
+    "阿图": {
+      "suite_id": "suite_media",
+      "recommended_modules": ["media_planner"],
+      "skills": [
+        {
+          "name": "高点击3:4封面构图单",
+          "icon": "🖼️",
+          "paired_module": "media_planner",
+          "summary": "输出 2~3 套大字冲击力封面方案（主图、大字标题不超过 12 字、强对比色）。",
+          "instruction": "缩到手机九宫格大小仍一眼看清主体和核心利益点，大字避开平台底部与右侧遮挡区。"
+        },
+        {
+          "name": "小红书图文长图与步骤卡片排版",
+          "icon": "📐",
+          "paired_module": "",
+          "summary": "把参数对比、安装教程或卖点拆解整理成高收藏率的滑屏图文结构。",
+          "instruction": "一页只讲清一个关键对比或步骤，留足四周安全边距，重点数字放大高亮。"
+        }
+      ]
+    },
+    "阿剪": {
+      "suite_id": "suite_media",
+      "recommended_modules": ["media_planner"],
+      "skills": [
+        {
+          "name": "快节奏气口与字幕卡点",
+          "icon": "✂️",
+          "paired_module": "",
+          "summary": "标出原片删卡壳空白位置、1.1x微提气节奏点、字幕安全区断句和B-roll插入点。",
+          "instruction": "口播删掉重复口头禅但保留自然呼吸感，竖屏字幕单行断句居中偏下，严禁使用不相关网图充数。"
+        },
+        {
+          "name": "高点击封面帧抓取指导",
+          "icon": "🎞️",
+          "paired_module": "media_planner",
+          "summary": "指出成片里表情/动作最有冲击力的几秒位置，方便直接截帧交接给阿图。",
+          "instruction": "优先挑手拿实物展示对比或安装卡入瞬间的清晰帧，避开闭眼或模糊过渡帧。"
+        }
+      ]
+    },
+    "阿文": {
+      "suite_id": "suite_media",
+      "recommended_modules": ["media_planner", "knowledge_docs"],
+      "skills": [
+        {
+          "name": "大白话深度长文与案例复盘",
+          "icon": "✍️",
+          "paired_module": "media_planner",
+          "summary": "把真实做车改装、技术选型或创业过程写成读得进去、像真人聊天一样的长文章。",
+          "instruction": "杜绝“首先其次总而言之”的模板味与虚构数据，多用真实对话、试错细节和实景对比讲话。"
+        },
+        {
+          "name": "一稿多平台风格适配",
+          "icon": "📣",
+          "paired_module": "media_planner",
+          "summary": "将长文核心干货顺手改写成小红书短笔记、视频号简介与朋友圈短句。",
+          "instruction": "按平台人群语气重写开头与结尾互动问句，不生硬复制粘贴同一段话。"
+        }
+      ]
+    },
+    "阿报": {
+      "suite_id": "suite_gov_edu",
+      "recommended_modules": ["knowledge_docs", "project_board"],
+      "skills": [
+        {
+          "name": "国企四梁八柱汇报写作",
+          "icon": "📊",
+          "paired_module": "knowledge_docs",
+          "summary": "把琐碎进度流水账提炼为“总体成效—重点推进—存在不足—下步计划”规范正文。",
+          "instruction": "政治站位稳妥、动词精准有力、成果尽量落到量化对比，缺失具体数字统一标注[待核数字]，严禁编造。"
+        },
+        {
+          "name": "工作周报一键提纯与PPT逐页提纲",
+          "icon": "🗂️",
+          "paired_module": "project_board",
+          "summary": "从推进看板抓取本周动作，直接输出可直接复制的周报与高层述职逐页小标题。",
+          "instruction": "先给每页PPT一句话核心结论，再附带30秒口头述职串词，方便上台照着讲。"
+        }
+      ]
+    },
+    "阿课": {
+      "suite_id": "suite_gov_edu",
+      "recommended_modules": ["knowledge_docs", "project_board"],
+      "skills": [
+        {
+          "name": "问题驱动课程大纲设计",
+          "icon": "🎓",
+          "paired_module": "knowledge_docs",
+          "summary": "围绕真实生活问题设计“破冰痛点—原理解构—动手实现—验证复盘”闭环课堂方案。",
+          "instruction": "写清每节时长分配、学生分组任务、配套硬件/软件物料清单和老师兜底话术，拒绝纯讲概念PPT。"
+        },
+        {
+          "name": "多学段难度分级与实验任务单",
+          "icon": "📋",
+          "paired_module": "project_board",
+          "summary": "把同一套科创主题按小学高段、初中或高中能力圈拆出不同梯度的任务单。",
+          "instruction": "确保每步都有学生可亲自验证的真实输出，不放超出课堂时长的复杂安装步骤。"
+        }
+      ]
+    },
+    "阿论": {
+      "suite_id": "suite_gov_edu",
+      "recommended_modules": ["knowledge_docs", "project_board"],
+      "skills": [
+        {
+          "name": "实验事实底账与答辩把关",
+          "icon": "📑",
+          "paired_module": "knowledge_docs",
+          "summary": "建立研究问题、方案对比、硬件参数、实测数据和局限性六栏底账，模拟评委连环追问。",
+          "instruction": "绝不允许学生把仿真当实测或写超出器件手册精度的虚高数字（如DHT11写小数）；缺失实验一律标[待补实测]。"
+        },
+        {
+          "name": "论文结构体检与降维表达指导",
+          "icon": "🔍",
+          "paired_module": "project_board",
+          "summary": "逐节指导摘要、方案对比、实验验证与参考文献规范，守住不替学生代写伪造的红线。",
+          "instruction": "用引导提问和结构模板教学生自己写出真实工作量，并顺手产出8页答辩路演逻辑框架。"
+        }
+      ]
+    }
+  },
+  "workflows": [
+    {
+      "id": "wf_meeting_closed_loop",
+      "suite_id": "suite_hq",
+      "name": "语音开会转纪要与待办闭环",
+      "icon": "🎙️",
+      "summary": "开完会口述一段话或粘入录音转写，自动出结论纪要、拆待办进日程并排好本周优先顺序。",
+      "trigger_hint": "对团队说：整理会议纪要并拆出下周待办",
+      "steps": [
+        {
+          "step_no": 1,
+          "actor_type": "agent",
+          "actor_alias": "阿秘",
+          "title": "整理会议结论与卡点纪要",
+          "skill_name": "会议决议与待办提纯",
+          "module_id": "meeting_notes",
+          "note": "自动提炼拍板事项与风险点存入会议纪要库"
+        },
+        {
+          "step_no": 2,
+          "actor_type": "agent",
+          "actor_alias": "阿秘",
+          "title": "拆解行动项写入日程提醒",
+          "skill_name": "日程排期与防撞车提醒",
+          "module_id": "schedule_todos",
+          "note": "把带截止时间的待办写入今日/本周日程"
+        },
+        {
+          "step_no": 3,
+          "actor_type": "human",
+          "actor_alias": "主理人",
+          "title": "确认本周最先推进的 3 件事",
+          "skill_name": "",
+          "module_id": "schedule_todos",
+          "note": "拍板后正式按优先级推进"
+        }
+      ]
+    },
+    {
+      "id": "wf_monthly_close",
+      "suite_id": "suite_commerce_fin",
+      "name": "月度收支与邮箱账单关账流程",
+      "icon": "🧾",
+      "summary": "每月把邮箱发票账单和随手记账本收支对一遍，算出真实净结余后由主理人确认关账。",
+      "trigger_hint": "对团队说：帮我跑一下这个月的财务关账核对",
+      "steps": [
+        {
+          "step_no": 1,
+          "actor_type": "agent",
+          "actor_alias": "阿账",
+          "title": "归集邮箱账单与发票提醒",
+          "skill_name": "月度收支与邮箱账单关账",
+          "module_id": "ai_mailbox",
+          "note": "筛选本月采购账单、快递月结与电子发票"
+        },
+        {
+          "step_no": 2,
+          "actor_type": "agent",
+          "actor_alias": "阿账",
+          "title": "核对随手记账收支与净毛利",
+          "skill_name": "耗材与改装件BOM核算",
+          "module_id": "easy_ledger",
+          "note": "排查漏记成本，标出待核项与本月净结余"
+        },
+        {
+          "step_no": 3,
+          "actor_type": "human",
+          "actor_alias": "主理人",
+          "title": "审阅月度关账单并拍板结账",
+          "skill_name": "",
+          "module_id": "easy_ledger",
+          "note": "涉及对外付款或金额调整必须由主理人亲自确认"
+        }
+      ]
+    },
+    {
+      "id": "wf_maker_to_shelf",
+      "suite_id": "suite_maker",
+      "name": "3D打印改装件从核算到闲鱼上架",
+      "icon": "🧱",
+      "summary": "新车改配件出图后，依次完成耐温选材评估、BOM成本保本核算、闲鱼防刀文案撰写与上架确认。",
+      "trigger_hint": "对团队说：评估一款车载中控支架的打印方案、成本和闲鱼上架文案",
+      "steps": [
+        {
+          "step_no": 1,
+          "actor_type": "agent",
+          "actor_alias": "阿模",
+          "title": "评估耐温选材与打印工时",
+          "skill_name": "车改卡扣公差与耐温选材",
+          "module_id": "smart_devices",
+          "note": "明确 PETG/ASA 材料、支撑策略与单件耗时"
+        },
+        {
+          "step_no": 2,
+          "actor_type": "agent",
+          "actor_alias": "阿账",
+          "title": "核算耗材电费与保本底价",
+          "skill_name": "耗材与改装件BOM核算",
+          "module_id": "easy_ledger",
+          "note": "计算物料、电费、包装快递与建议零售毛利"
+        },
+        {
+          "step_no": 3,
+          "actor_type": "agent",
+          "actor_alias": "阿闲",
+          "title": "撰写防到手刀文案与询单跟进卡",
+          "skill_name": "闲鱼高转化防刀文案",
+          "module_id": "client_leads",
+          "note": "写清适用车型与售后边界，准备买家问答"
+        },
+        {
+          "step_no": 4,
+          "actor_type": "human",
+          "actor_alias": "主理人",
+          "title": "拍板最终定价并发布上架",
+          "skill_name": "",
+          "module_id": "",
+          "note": "主理人定好价格并实拍主图后正式上架"
+        }
+      ]
+    },
+    {
+      "id": "wf_harmony_ble_dev",
+      "suite_id": "suite_maker",
+      "name": "鸿蒙原生应用与蓝牙硬件联调",
+      "icon": "💻",
+      "summary": "做软硬件互联新功能时，从蓝牙协议定义、鸿蒙 ArkTS 页面编码到手机端界面走查一步步推进。",
+      "trigger_hint": "对团队说：帮我设计一套鸿蒙控制ESP32改装灯带的联调方案",
+      "steps": [
+        {
+          "step_no": 1,
+          "actor_type": "agent",
+          "actor_alias": "阿嵌",
+          "title": "定义 BLE 服务与控制指令帧",
+          "skill_name": "蓝牙串口通信协议设计",
+          "module_id": "smart_devices",
+          "note": "约定蓝牙 UUID、心跳包与车电安全保护"
+        },
+        {
+          "step_no": 2,
+          "actor_type": "agent",
+          "actor_alias": "阿鸿",
+          "title": "编写 ArkTS 页面与蓝牙重连代码",
+          "skill_name": "ArkTS界面与BLE蓝牙收发",
+          "module_id": "project_board",
+          "note": "输出 Stage 模型源码路径与权限配置"
+        },
+        {
+          "step_no": 3,
+          "actor_type": "agent",
+          "actor_alias": "阿设",
+          "title": "走查手机端按钮触控与留白",
+          "skill_name": "桌面与手机双端自适应精修",
+          "module_id": "",
+          "note": "把控手机端极简层级和单手可点触感"
+        },
+        {
+          "step_no": 4,
+          "actor_type": "human",
+          "actor_alias": "主理人",
+          "title": "真机编译运行与实车联调验收",
+          "skill_name": "",
+          "module_id": "project_board",
+          "note": "在 DevEco Studio 运行真机确认"
+        }
+      ]
+    },
+    {
+      "id": "wf_viral_content",
+      "suite_id": "suite_media",
+      "name": "小红书与短视频爆款内容排期",
+      "icon": "📣",
+      "summary": "一条产品改造或经验干货，依次完成口播钩子脚本、高点击3:4大字封面构图与剪辑卡点标注。",
+      "trigger_hint": "对团队说：帮我策划一条3D打印车载香薰卡扣的小红书视频",
+      "steps": [
+        {
+          "step_no": 1,
+          "actor_type": "agent",
+          "actor_alias": "阿导",
+          "title": "提炼前3秒钩子与口播分镜脚本",
+          "skill_name": "黄金3秒钩子与口播脚本",
+          "module_id": "media_planner",
+          "note": "写入选题排期并输出自然口语逐字稿"
+        },
+        {
+          "step_no": 2,
+          "actor_type": "agent",
+          "actor_alias": "阿图",
+          "title": "出2套高点击3:4封面构图单",
+          "skill_name": "高点击3:4封面构图单",
+          "module_id": "media_planner",
+          "note": "给清大字文案、对比配色与手机九宫格预览检查"
+        },
+        {
+          "step_no": 3,
+          "actor_type": "agent",
+          "actor_alias": "阿剪",
+          "title": "标注剪辑提气气口与字幕卡点",
+          "skill_name": "快节奏气口与字幕卡点",
+          "module_id": "",
+          "note": "标出原片保留与删减处，确保字幕在安全区内"
+        },
+        {
+          "step_no": 4,
+          "actor_type": "human",
+          "actor_alias": "主理人",
+          "title": "拍板定稿并亲自上架发布",
+          "skill_name": "",
+          "module_id": "media_planner",
+          "note": "主理人审定封面文案后自行发布"
+        }
+      ]
+    },
+    {
+      "id": "wf_soe_report",
+      "suite_id": "suite_gov_edu",
+      "name": "国企专项汇报与周报四梁八柱提纯",
+      "icon": "📊",
+      "summary": "汇总本周推进看板进度，用大型国企稳妥口径提纯工作成果与下步计划，待核数字醒目标注。",
+      "trigger_hint": "对团队说：把这周项目推进情况提纯成国企风格周报",
+      "steps": [
+        {
+          "step_no": 1,
+          "actor_type": "agent",
+          "actor_alias": "阿秘",
+          "title": "汇总本周推进看板与已完成事项",
+          "skill_name": "全局精准分诊与交接派单",
+          "module_id": "project_board",
+          "note": "盘点进展、卡点与已办结事项"
+        },
+        {
+          "step_no": 2,
+          "actor_type": "agent",
+          "actor_alias": "阿报",
+          "title": "提纯国企汇报正文与PPT逐页提纲",
+          "skill_name": "国企四梁八柱汇报写作",
+          "module_id": "knowledge_docs",
+          "note": "搭建四梁八柱结构，缺失数字统一标[待核数字]"
+        },
+        {
+          "step_no": 3,
+          "actor_type": "human",
+          "actor_alias": "主理人",
+          "title": "核对关键口径与待核数字后报送",
+          "skill_name": "",
+          "module_id": "",
+          "note": "补齐真实量化数字后正式报送"
+        }
+      ]
+    },
+    {
+      "id": "wf_edu_paper",
+      "suite_id": "suite_gov_edu",
+      "name": "课程方案与学生论文底账核验",
+      "icon": "🎓",
+      "summary": "从真实问题课堂流程设计、器材清单到学生科研实验底账核验和答辩追问模拟。",
+      "trigger_hint": "对团队说：设计一节智能车避障科创课并给出答辩核验清单",
+      "steps": [
+        {
+          "step_no": 1,
+          "actor_type": "agent",
+          "actor_alias": "阿课",
+          "title": "设计问题驱动课堂流程与器材单",
+          "skill_name": "问题驱动课程大纲设计",
+          "module_id": "knowledge_docs",
+          "note": "确保每节都有动手实作与学生验证闭环"
+        },
+        {
+          "step_no": 2,
+          "actor_type": "agent",
+          "actor_alias": "阿论",
+          "title": "核验实验底账精度与评委追问清单",
+          "skill_name": "实验事实底账与答辩把关",
+          "module_id": "knowledge_docs",
+          "note": "严查虚高实验参数与缺漏对比实验"
+        },
+        {
+          "step_no": 3,
+          "actor_type": "human",
+          "actor_alias": "主理人",
+          "title": "审阅教案与参赛核验清单",
+          "skill_name": "",
+          "module_id": "project_board",
+          "note": "确认带队交付包并留档"
+        }
+      ]
+    }
+  ]
+}

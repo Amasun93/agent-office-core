@@ -307,18 +307,26 @@ def _ensure_badge_header(reply_text: str, emp: dict[str, Any], total_memories: i
     return f"{expected}\n{clean}"
 
 
-def _build_offline_guidance(emp: dict[str, Any], user_text: str, recall_res: dict[str, Any], action_ctx: str = "") -> str:
+def _build_offline_guidance(
+    emp: dict[str, Any],
+    user_text: str,
+    recall_res: dict[str, Any],
+    action_ctx: str = "",
+    skills_ctx: str = "",
+) -> str:
     header = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {recall_res['total_active_count']} 条记忆]"
     recalled = recall_res.get("recalled") or []
     mem_summary = "\n".join(
         f"- **{m['title']}**"
         for m in recalled[:4]
     ) or "- 当前岗位已就绪，平时聊到的规矩我都会自动记住。"
+    skill_block = f"\n🛠️ **已启用配套技能**：\n{skills_ctx}\n" if skills_ctx else ""
     act_block = f"\n✅ **已为你直接处理**：\n{action_ctx}\n" if action_ctx else ""
     return (
         f"{header}\n"
         f"收到：「{user_text[:60]}」。\n"
-        f"{act_block}\n"
+        f"{act_block}"
+        f"{skill_block}\n"
         f"我已经结合下面这些自带/学到的工作经验准备好帮你：\n"
         f"{mem_summary}\n\n"
         f"👉 目前还没填 AI 密钥，请到左侧 **「⚙️ 系统与 AI 设置」** 粘贴你的 DeepSeek 或豆包 API Key，马上就能和我正常对话。"
@@ -334,6 +342,7 @@ def _generate_agent_reply_outside_lock(
     relay_context: str = "",
     plugin_context: str = "",
     action_context: str = "",
+    skills_context: str = "",
     slot: str = "primary",
 ) -> tuple[str, dict[str, Any]]:
     badge_line = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {recall_res['total_active_count']} 条记忆]"
@@ -347,10 +356,12 @@ def _generate_agent_reply_outside_lock(
         f"2. 以「{emp['alias']}」第一人称职业口吻直接回答问题、给可执行建议或产出草稿，用通俗大白话讲清要点，不演戏闲扯。\n"
         f"3. 遇到没有提供的真实实验数据、财务数字或未核实事实，必须标注 [待核/待补]，严禁编造。\n"
     )
+    if skills_context:
+        sys_prompt += f"\n【你当前启用的配套技能卡（Skills）】\n{skills_context}\n"
     if recall_res.get("prompt_block"):
         sys_prompt += f"\n【本次自动调取的长期工作经验（共 {recall_res['total_active_count']} 条，已加载相关 {recall_res['loaded_count']} 条）】\n{recall_res['prompt_block']}\n"
     if plugin_context:
-        sys_prompt += f"\n【工作台业务插件实时摘要】\n{plugin_context}\n"
+        sys_prompt += f"\n【工作台业务模块实时摘要】\n{plugin_context}\n"
     if action_context:
         sys_prompt += f"\n【系统刚刚已经替主理人直接落地执行的动作（请在回复里自然确认）】\n{action_context}\n"
     if relay_context:
@@ -373,7 +384,7 @@ def _generate_agent_reply_outside_lock(
         }
         return final_text, meta
 
-    offline_text = _build_offline_guidance(emp, user_text, recall_res, action_ctx=action_context)
+    offline_text = _build_offline_guidance(emp, user_text, recall_res, action_ctx=action_context, skills_ctx=skills_context)
     meta = {
         "mode": "offline_cogmem",
         "reason": res.get("error") or "未配置 API Key",
@@ -484,10 +495,13 @@ def send_chat_and_reply(
                 role = "user" if str(hr["sender_type"]) == "human" else "assistant"
                 history_msgs.append({"role": role, "content": str(hr["content"])[:1000]})
 
+            from core import org_capabilities
+
             prepared_targets = []
             for t_emp in targets:
                 recall_res = cogmem_gherkin.recall_cognition(conn, t_emp["id"], text, max_items=6)
-                prepared_targets.append((t_emp, recall_res))
+                skills_ctx = org_capabilities.get_active_skills_prompt_block(conn, t_emp["id"])
+                prepared_targets.append((t_emp, recall_res, skills_ctx))
         finally:
             conn.close()
 
@@ -496,7 +510,7 @@ def send_chat_and_reply(
     # Step 2: Outside DB_LOCK, call LLM sequentially so @mention relay sees earlier agent output!
     reply_payloads: list[tuple[dict[str, Any], str, dict[str, Any]]] = []
     relay_acc: list[str] = []
-    for t_emp, recall_res in prepared_targets:
+    for t_emp, recall_res, skills_ctx in prepared_targets:
         relay_str = "\n\n".join(relay_acc)
         reply_text, meta = _generate_agent_reply_outside_lock(
             emp=t_emp,
@@ -506,6 +520,7 @@ def send_chat_and_reply(
             relay_context=relay_str,
             plugin_context=plugin_ctx,
             action_context=action_out.get("context_note") or "",
+            skills_context=skills_ctx,
             slot=slot,
         )
         if action_out.get("receipts"):

@@ -124,9 +124,46 @@ def try_execute_chat_action(
     receipts: list[dict[str, Any]] = []
     notes: list[str] = []
 
-    # 1. Explicit Plugin Toggle: 打开/启用/开启/关闭 <插件名>
+    # 0. Prebuilt Department Suite Activation: 开张/启用 <部门名称>
+    if any(v in s for v in ("开张", "启用", "开启", "配齐", "搭建")) and any(
+        d in s for d in ("部门", "财务", "研发", "造物", "自媒体", "内容", "教研", "公文", "总办", "卖货")
+    ) and not any(q in s for q in ("？", "?", "怎么", "步骤")):
+        from core import org_capabilities
+
+        suite_map = [
+            ("suite_commerce_fin", ("财务", "卖货", "算账", "关账", "闲鱼")),
+            ("suite_maker", ("研发", "造物", "硬件", "鸿蒙", "3d")),
+            ("suite_media", ("自媒体", "内容", "小红书", "获客")),
+            ("suite_gov_edu", ("政企", "公文", "教研", "汇报", "论文")),
+            ("suite_hq", ("总办", "底座", "核心")),
+        ]
+        target_sid = ""
+        for sid, kws in suite_map:
+            if any(k in s.lower() for k in kws):
+                target_sid = sid
+                break
+        if target_sid:
+            with DB_LOCK:
+                conn = get_db()
+                try:
+                    act_res = org_capabilities.activate_department_suite(conn, plugin_manager, target_sid, actor_username=username)
+                finally:
+                    conn.close()
+            if act_res.get("ok"):
+                suite = act_res["suite"]
+                receipts.append({
+                    "icon": suite["icon"],
+                    "title": f"已开张预制部门「{suite['name']}」",
+                    "summary": f"新上岗 {len(act_res['hired_aliases'])} 人 · 开启 {len(act_res['enabled_modules'])} 个工作模块",
+                    "target_tab": "workforce",
+                    "plugin_id": "",
+                })
+                notes.append(f"系统动作已执行：已配齐预制部门「{suite['name']}」。")
+                return {"receipts": receipts, "context_note": "\n".join(notes)}
+
+    # 1. Explicit Module/Plugin Toggle: 打开/启用/开启/关闭 <模块名>
     if re.match(r"^(?:帮我)?(?:打开|启用|开启|安装|挂载)\s*[^\n]{1,24}$", s) or (
-        any(v in s for v in ("打开", "启用", "开启", "关闭", "关掉")) and ("插件" in s or _match_plugin_id(s))
+        any(v in s for v in ("打开", "启用", "开启", "关闭", "关掉")) and ("模块" in s or "插件" in s or _match_plugin_id(s))
         and not any(q in s for q in ("怎么", "为什么", "如何", "？", "?"))
         and len(s) <= 28
     ):
@@ -145,15 +182,17 @@ def try_execute_chat_action(
                 receipts.append({
                     "icon": meta["icon"],
                     "title": f"已为你{act_lbl}「{meta['name']}」",
-                    "summary": "已同步更新左侧菜单，点此直接查看。" if want_enable else "可随时在插件市场重新开启。",
+                    "summary": "已同步更新左侧菜单，点此直接查看。" if want_enable else "可随时在预制部门与模块重新开启。",
                     "target_tab": "plugin" if want_enable else "plugins",
                     "plugin_id": pid,
                 })
-                notes.append(f"系统动作已执行：已{act_lbl}插件「{meta['name']}」。")
+                notes.append(f"系统动作已执行：已{act_lbl}工作模块「{meta['name']}」。")
                 return {"receipts": receipts, "context_note": "\n".join(notes)}
 
     # 2. Explicit Market Onboarding or Chat-Recruit
     if any(v in s for v in ("上岗", "招进来", "请来", "入职")) and not any(q in s for q in ("？", "?", "怎么", "合理")):
+        from core import org_capabilities
+
         with DB_LOCK:
             conn = get_db()
             try:
@@ -163,14 +202,17 @@ def try_execute_chat_action(
                     res = hr_workforce.onboard_from_market(conn, matched_tpl["template_key"], actor_username=username)
                     if res.get("ok"):
                         emp = res["employee"]
+                        recs = org_capabilities.get_employee_recommendations(conn, plugin_manager, emp["id"])
+                        rec_names = [m["name"] for m in recs.get("recommended_modules") or [] if not m.get("enabled")]
+                        rec_hint = f" · 推荐配套模块：{'、'.join(rec_names)}" if rec_names else ""
                         receipts.append({
                             "icon": emp["badge_icon"],
                             "title": f"「{emp['alias']}」已一键上岗",
-                            "summary": f"{emp['title']} · 已入驻工位并加载 {emp['memory_count']} 条出厂工作经验",
+                            "summary": f"{emp['title']} · 已加载 {emp['memory_count']} 条经验{rec_hint}",
                             "target_tab": "workforce",
                             "plugin_id": "",
                         })
-                        notes.append(f"系统动作已执行：已从人才市场为「{emp['alias']}」办理入职。")
+                        notes.append(f"系统动作已执行：已为「{emp['alias']}」办理入职{rec_hint}。")
                         return {"receipts": receipts, "context_note": "\n".join(notes)}
             finally:
                 conn.close()

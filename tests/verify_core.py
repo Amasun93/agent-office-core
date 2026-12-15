@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -72,14 +73,32 @@ def scan_cleanroom() -> None:
 
     ui_jargon_terms = ("Gherkin", "Encounter", "FTS5", "蒸馏", "原型种子")
     ui_hits = []
-    for rel in ("web/index.html", "web/static/app.js", "web/static/im.js", "web/tv.html", "web/im.html", "web/office.html"):
+    for rel in (
+        "web/index.html",
+        "web/static/app.js",
+        "web/static/im.js",
+        "web/tv.html",
+        "web/im.html",
+        "web/office.html",
+        "modules/schedule_todos/panel.js",
+    ):
         with open(os.path.join(ROOT, rel), "r", encoding="utf-8") as f:
             txt = f.read().replace("captured_encounters", "").replace("captured_encounter", "")
         for jt in ui_jargon_terms:
             if jt.lower() in txt.lower():
                 ui_hits.append((rel, jt))
     assert not ui_hits, f"UI still exposes technical jargon: {ui_hits}"
-    print("[PASS] UI beginner de-jargoning scan: 0 jargon terms in HTML/JS")
+
+    with open(os.path.join(ROOT, "web/index.html"), "r", encoding="utf-8") as f:
+        idx_html = f.read()
+    sb_start = idx_html.find('<aside id="sidebar"')
+    sb_end = idx_html.find("</aside>", sb_start)
+    sb_block = idx_html[sb_start:sb_end]
+    assert 'href="/tv"' not in sb_block and 'href="/im"' not in sb_block, "Sidebar still contains redundant /tv or /im links"
+    with open(os.path.join(ROOT, "web/static/app.js"), "r", encoding="utf-8") as f:
+        app_js = f.read()
+    assert "chgAddForm" not in app_js, "Changelog modal should remain strictly AI-maintained without manual input form"
+    print("[PASS] UI beginner de-jargoning & v2.4 sidebar/changelog clean check OK")
 
 
 def main() -> None:
@@ -145,11 +164,12 @@ def main() -> None:
         assert st == 200 and not lclr["any_configured"]
         print("[PASS] LLM config save, API key masking & clear OK")
 
-        # Check initial onboarding progress
+        # Check initial onboarding progress & clean zero-office default
         st, boot0 = c.req("GET", "/api/bootstrap")
         assert st == 200 and boot0["onboarding_progress"]["done_count"] == 0
         assert boot0["settings"].get("onboarding_completed") == "0"
-        print("[PASS] Initial onboarding progress 0/4 OK")
+        assert boot0["office_tree"] == [], f"Expected clean empty office_tree by default, got {boot0['office_tree']}"
+        print("[PASS] Initial onboarding progress 0/4 & clean zero-office sidebar default OK")
 
         # Check market templates count == 16 total (4 boot + 12 market across 5 zones, including 阿鸿)
         st, mkt = c.req("GET", "/api/market")
@@ -257,11 +277,10 @@ def main() -> None:
         assert st == 200 and imp_res["employee"]["alias"] == "阿测"
         print("[PASS] Export & Import employee JSON template OK")
 
-        # Dialog-First Chat-to-Action & Plugin Market tests
+        # Dialog-First Chat-to-Action & Dynamic Office Tree tests
         st, plugs0 = c.req("GET", "/api/plugins")
         assert st == 200 and len(plugs0["plugins"]) == 9
-        sched = next(p for p in plugs0["plugins"] if p["id"] == "schedule_todos")
-        assert sched["enabled"] is True
+        assert all(not p["enabled"] for p in plugs0["plugins"]), "Expected 0 pre-enabled modules on clean boot"
 
         # Chat action: schedule + ledger + toggle ai_mailbox + chat-recruit
         ami = next(e for e in snap["employees"] if e["alias"] == "阿秘")
@@ -269,6 +288,8 @@ def main() -> None:
 
         st, act1 = c.req("POST", "/api/im/send", {"room_id": ami_dm, "content": "明天下午3点提醒我开鸿蒙评审会"})
         assert st == 200 and act1["action_receipts"] and act1["action_receipts"][0]["plugin_id"] == "schedule_todos"
+        st, depts_after_sched = c.req("GET", "/api/departments")
+        assert any(r["id"] == "suite_hq" and any(m["id"] == "schedule_todos" for m in r["modules"]) for r in depts_after_sched["office_tree"])
 
         st, act2 = c.req("POST", "/api/im/send", {"room_id": ami_dm, "content": "记一笔卖出车改支架收了 188 元"})
         assert st == 200 and act2["action_receipts"] and act2["action_receipts"][0]["plugin_id"] == "easy_ledger"
@@ -298,10 +319,111 @@ def main() -> None:
         st, mcp_list = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
         tool_names = [t["name"] for t in mcp_list["result"]["tools"]]
         assert "load_digital_employee" in tool_names and "schedule_add_quick" in tool_names
+        assert "log_studio_changelog" in tool_names and "activate_department_suite" in tool_names
         st, mcp_call = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "load_digital_employee", "arguments": {"employee": "阿报", "query": "周报"}}})
         call_json = json.loads(mcp_call["result"]["content"][0]["text"])
         assert call_json["ok"] and "[📊 阿报（郑述）已上岗" in call_json["badge_header"]
+        st, mcp_chg = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "log_studio_changelog", "arguments": {"title": "MCP自进化记录测试", "summary": "新增示例自定义能力"}}})
+        assert st == 200 and json.loads(mcp_chg["result"]["content"][0]["text"])["ok"] is True
         print("[PASS] Standard /mcp JSON-RPC tools/list & tools/call OK")
+
+        # v2.2/v2.3 Department Market, Dynamic 2-Level Office Tree, Employee Skills, Formed Workflows & DSM Studio OS
+        st, depts = c.req("GET", "/api/departments")
+        assert st == 200 and len(depts["departments"]) == 5
+        st, act_fin = c.req("POST", "/api/departments/activate", {"suite_id": "suite_commerce_fin"})
+        assert st == 200 and act_fin["ok"] and "阿账" in act_fin["hired_aliases"]
+        fin_node = next((n for n in act_fin["office_tree"] if n["id"] == "suite_commerce_fin"), None)
+        assert fin_node and len(fin_node["modules"]) == 3
+        st, deact_fin = c.req("POST", "/api/departments/deactivate", {"suite_id": "suite_commerce_fin"})
+        assert st == 200 and all(n["id"] != "suite_commerce_fin" for n in deact_fin["office_tree"])
+        st, act_fin2 = c.req("POST", "/api/departments/activate", {"suite_id": "suite_commerce_fin"})
+        assert st == 200 and act_fin2["ok"]
+        st, emps_after = c.req("GET", "/api/employees")
+        azhang = next(e for e in emps_after["employees"] if e["alias"] == "阿账")
+        st, caps = c.req("GET", f"/api/employees/{azhang['id']}/capabilities")
+        assert st == 200 and len(caps["skills"]) >= 3 and len(caps["memories"]) >= 1
+        assert any(m["id"] == "easy_ledger" and m["enabled"] for m in caps["paired_modules"])
+        st, add_sk = c.req("POST", f"/api/employees/{azhang['id']}/skills", {"text": "顺丰月结账单核对：逐单对比重量与保价异常"})
+        assert st == 200 and add_sk["ok"]
+        sk_id = add_sk["skill"]["id"]
+        st, tog_sk = c.req("POST", f"/api/employees/{azhang['id']}/skills/{sk_id}/toggle", {"enabled": False})
+        assert st == 200 and tog_sk["enabled"] is False
+        print("[PASS] 5 Prebuilt Department Suites & Employee 3-in-1 Capabilities (Memories+Skills+Modules) OK")
+
+        st, wfs = c.req("GET", "/api/workflows")
+        assert st == 200 and len(wfs["workflows"]) >= 7
+        st, wf_edit = c.req("POST", "/api/workflows/chat-edit", {
+            "target_wf_id": "wf_monthly_close",
+            "prompt": "第2步后面加一步让阿秘把汇总表存进资料库",
+        })
+        assert st == 200 and wf_edit["ok"] and wf_edit["workflow"]["version"] == 2 and len(wf_edit["workflow"]["steps"]) == 4
+        st, wf_new = c.req("POST", "/api/workflows/chat-edit", {
+            "prompt": "新建《定制急单流程》，先让阿闲确认车模参数，再让阿模打印，最后找我拍板",
+        })
+        assert st == 200 and wf_new["ok"] and wf_new["action"] == "created"
+        st, wf_run = c.req("POST", "/api/workflows/wf_monthly_close/run", {"task": "核对12月耗材采购与闲鱼入账"})
+        assert st == 200 and wf_run["ok"] and len(wf_run["replies"]) >= 1
+        st, disp = c.req("POST", "/api/chat/dispatch", {"content": "帮我核算一下ABS支架BOM成本并核对本月收支", "auto_onboard": True})
+        assert st == 200 and disp["ok"] and disp["target_employee"]["alias"] == "阿账"
+        print("[PASS] Formed Workflows (Conversational Edit, Create, Run) & Universal Dialog Auto-Dispatch OK")
+
+        st, wish = c.req("POST", "/api/wishes", {"category": "工作模块", "content": "想加一个3D打印耗时估算表格模块"})
+        assert st == 200 and wish["ok"] and wish["wish"]["assigned_alias"] == "阿台"
+        st, wdone = c.req("POST", f"/api/wishes/{wish['wish']['id']}/status", {"status": "done"})
+        assert st == 200 and wdone["ok"] and wdone["changelog_entry"] is not None
+        st, chg = c.req("GET", "/api/changelog")
+        assert st == 200 and chg["custom_count"] >= 3
+        st, srch = c.req("GET", "/api/search?q=" + urllib.parse.quote("关账"))
+        assert st == 200 and len(srch["results"]) >= 1
+        st, bkp = c.req("GET", "/api/backup/export")
+        assert st == 200 and bkp["ok"] and "mcp_token" not in json.dumps(bkp) and "password_hash" not in json.dumps(bkp)
+        print("[PASS] DSM Studio OS (Dual Changelog, Wish Workshop, Ctrl+K Search, Safe Backup) OK")
+
+        # v2.4.0 Checks: Schedule Secretary + ICS + Hook, Custom Suites/Modules, Reorder & Deploy Captain
+        st, hlth = c.req("GET", "/api/health")
+        assert st == 200 and hlth["version"] == "2.4.0", f"Expected v2.4.0, got {hlth}"
+
+        st, sc1 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "周五下午2点安排车贴打样测试"})
+        assert st == 200 and sc1["ok"] and "[📋 阿秘（秦秘）日程秘书]" in sc1["reply"]
+        st, sc2 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "把车贴打样测试改到后天上午10点"})
+        assert st == 200 and sc2["ok"] and "调整到" in sc2["reply"]
+        st, sc3 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "今天有什么安排？"})
+        assert st == 200 and sc3["ok"]
+
+        st, integ = c.req("GET", "/api/ext/schedule_todos/integrations")
+        assert st == 200 and integ["ics_subscribe_url"] and integ["hook_url"]
+        ics_path = "/api/calendar.ics?" + integ["ics_subscribe_url"].split("?", 1)[1]
+        hook_path = "/api/hooks/schedule?" + integ["hook_url"].split("?", 1)[1]
+        with urllib.request.urlopen(BASE_URL + ics_path, timeout=10) as ics_r:
+            ics_txt = ics_r.read().decode("utf-8")
+        assert "BEGIN:VCALENDAR" in ics_txt and "BEGIN:VEVENT" in ics_txt
+        st, hk_res = c.req("POST", hook_path, {"text": "明天晚上8点提醒给客户发单号"})
+        assert st == 200 and hk_res["ok"] and "发单号" in hk_res["item"]["title"]
+        print("[PASS] Schedule Secretary Chat, ICS Subscription Feed & Public IM Webhook OK")
+
+        st, csuite = c.req("POST", "/api/departments/custom", {"name": "售后打包室", "icon": "📦", "tagline": "快递售后与打包跟踪"})
+        assert st == 200 and csuite["ok"]
+        csid = csuite["suite"]["id"]
+        st, cmod = c.req("POST", "/api/modules/custom", {"name": "售后跟踪看板", "icon": "📋", "suite_id": csid, "template_type": "kanban"})
+        assert st == 200 and cmod["ok"]
+        cmid = cmod["module"]["id"]
+        assert any(n["id"] == csid and any(m["id"] == cmid for m in n["modules"]) for n in cmod["office_tree"])
+        st, cm_add = c.req("POST", f"/api/ext/{cmid}/quick", {"title": "补寄M3螺丝包"})
+        assert st == 200 and cm_add["ok"]
+        cm_iid = cm_add["item"]["id"]
+        st, cm_mv = c.req("POST", f"/api/ext/{cmid}/save", {"id": cm_iid, "status": "done"})
+        assert st == 200 and cm_mv["items"][0]["status"] == "done"
+
+        st, reord = c.req("POST", "/api/departments/reorder", {"suite_ids": [csid, "suite_hq"]})
+        assert st == 200 and reord["office_tree"][0]["id"] == csid
+
+        st, del_cm = c.req("POST", f"/api/modules/custom/{cmid}/delete", {})
+        st, del_cs = c.req("POST", f"/api/departments/custom/{csid}/delete", {})
+        assert st == 200 and del_cm["ok"] and del_cs["ok"]
+
+        st, dc = c.req("GET", "/api/deploy-captain/info")
+        assert st == 200 and dc["ok"] and "办公室装修队队长" in dc["prompt_captain"]
+        print("[PASS] Custom Suites/Modules (Zero-Code Kanban), Office Drag-Reorder & Deploy Captain Info OK")
 
         print("\nALL INTEGRATION CHECKS PASSED!")
     except Exception:

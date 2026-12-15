@@ -5,7 +5,7 @@
   "category": "效率与日常",
   "sort_order": 10,
   "version": "1.0.0",
-  "default_enabled": true,
+  "default_enabled": false,
   "paired_agents": ["阿秘"],
   "quick_example": "明天下午3点跟客户对方案",
   "description": "一句话同时管日程和待办：说带时间的事自动排进日历时间轴，没写时间的自动放进待办清单。"

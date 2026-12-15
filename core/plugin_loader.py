@@ -130,8 +130,25 @@ class PluginManager:
                         "error": str(exc),
                     }
                 )
+        try:
+            from core import custom_builder
+            custom_builder.load_custom_modules_into_manager(self)
+        except Exception:
+            pass
         self.plugins.sort(key=lambda x: (x.get("category_order", 9), x.get("sort_order", 50), x["id"]))
         return self.plugins
+
+    def register_custom_module_obj(self, meta: dict[str, Any], ctx: PluginContext) -> None:
+        pid = str(meta["id"])
+        self.contexts[pid] = ctx
+        self.plugins = [p for p in self.plugins if p["id"] != pid]
+        self.plugins.append(dict(meta))
+        self.plugins.sort(key=lambda x: (x.get("category_order", 9), x.get("sort_order", 50), x["id"]))
+
+    def remove_custom_module_obj(self, plugin_id: str) -> None:
+        pid = str(plugin_id)
+        self.contexts.pop(pid, None)
+        self.plugins = [p for p in self.plugins if p["id"] != pid]
 
     def get_enabled_ids(self, conn: sqlite3.Connection) -> set[str]:
         raw = get_setting(conn, "enabled_plugins_json", "")
@@ -173,7 +190,7 @@ class PluginManager:
         pid = str(plugin_id or "").strip()
         meta = next((p for p in self.plugins if p["id"] == pid), None)
         if not meta:
-            return {"ok": False, "error": f"未找到插件：{pid}"}
+            return {"ok": False, "error": f"未找到工作模块：{pid}"}
         cur = self.get_enabled_ids(conn)
         if enabled:
             cur.add(pid)
@@ -182,7 +199,15 @@ class PluginManager:
         ordered = [p["id"] for p in self.plugins if p["id"] in cur]
         set_setting(conn, "enabled_plugins_json", json.dumps(ordered, ensure_ascii=False))
         conn.commit()
-        return {"ok": True, "plugin": meta, "enabled": enabled, "plugins": self.list_plugins(conn)}
+        from core import org_capabilities
+        org_capabilities.on_module_toggled(conn, self, pid, enabled)
+        return {
+            "ok": True,
+            "plugin": meta,
+            "enabled": enabled,
+            "plugins": self.list_plugins(conn),
+            "office_tree": org_capabilities.build_sidebar_office_tree(conn, self),
+        }
 
     def dispatch_route(self, method: str, plugin_id: str, subpath: str, query: dict, body: dict, user: dict) -> tuple[int, Any, str]:
         if subpath == "/panel.js" and method.upper() == "GET":
