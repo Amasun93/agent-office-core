@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 import sqlite3
+import time
 from typing import Any
 
 from core.db import DB_LOCK, get_db, now_str
@@ -358,6 +359,8 @@ def _generate_agent_reply_outside_lock(
     skills_context: str = "",
     workflow_context: str = "",
     slot: str = "primary",
+    provider_override: str = "",
+    model_override: str = "",
 ) -> tuple[str, dict[str, Any]]:
     badge_line = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {recall_res['total_active_count']} 条记忆]"
     clean_user = re.sub(r"^\[跨端派活自动兜底\]\s*", "", str(user_text or "").strip())
@@ -388,13 +391,22 @@ def _generate_agent_reply_outside_lock(
     llm_msgs.extend(history_msgs[-8:])
     llm_msgs.append({"role": "user", "content": clean_user})
 
-    res = llm_gateway.chat_completion(llm_msgs, slot=slot, temperature=0.55, max_tokens=1800, timeout=45)
+    res = llm_gateway.chat_completion(
+        llm_msgs,
+        slot=slot,
+        provider_override=provider_override,
+        model_override=model_override,
+        temperature=0.55,
+        max_tokens=1800,
+        timeout=45,
+    )
     if res.get("ok"):
         final_text = _ensure_badge_header(str(res["content"]), emp, recall_res["total_active_count"])
         meta = {
             "mode": "llm",
             "provider": res.get("provider"),
             "model": res.get("model"),
+            "engine_label": f"☁️ {res.get('provider')} · {res.get('model')}",
             "latency_ms": res.get("latency_ms"),
             "recalled_titles": [m["title"] for m in recall_res.get("recalled", [])],
             "total_memories": recall_res["total_active_count"],
@@ -425,6 +437,10 @@ def send_chat_and_reply(
     username: str,
     display_name: str,
     slot: str = "primary",
+    engine_mode: str = "auto",
+    byoa_device_id: str = "",
+    provider_override: str = "",
+    model_override: str = "",
     plugin_context_fn=None,
     plugin_manager: Any = None,
     extra_meta: dict[str, Any] | None = None,
@@ -520,7 +536,7 @@ def send_chat_and_reply(
                 role = "user" if str(hr["sender_type"]) == "human" else "assistant"
                 history_msgs.append({"role": role, "content": str(hr["content"])[:1000]})
 
-            from core import org_capabilities
+            from core import byoa_dispatch, org_capabilities
 
             prepared_targets = []
             for t_emp in targets:
@@ -528,10 +544,165 @@ def send_chat_and_reply(
                 skills_ctx = org_capabilities.get_active_skills_prompt_block(conn, t_emp["id"])
                 wf_proto = org_capabilities.build_agent_workflow_protocol(conn, t_emp["id"], t_emp["alias"])
                 prepared_targets.append((t_emp, recall_res, skills_ctx, wf_proto))
+            byoa_strategy = byoa_dispatch.get_engine_strategy(conn)
+            byoa_online_devs = [d for d in byoa_dispatch.list_devices(conn) if d.get("online")]
         finally:
             conn.close()
 
     plugin_ctx = plugin_context_fn() if callable(plugin_context_fn) else ""
+    eng_mode = str(engine_mode or "auto").strip().lower()
+    if eng_mode not in ("auto", "byoa", "cloud"):
+        eng_mode = "auto"
+
+    # Step 1.5: Try BYOA local compute routing when selected or auto-prioritized
+    fallback_note = ""
+    already_failover = bool(isinstance(extra_meta, dict) and extra_meta.get("fallback_reason"))
+    should_try_byoa = (
+        bool(prepared_targets)
+        and not already_failover
+        and (
+            eng_mode == "byoa"
+            or (
+                eng_mode == "auto"
+                and byoa_strategy == "byoa_first"
+                and bool(byoa_online_devs)
+                and not provider_override
+                and not model_override
+                and len(prepared_targets) == 1
+            )
+        )
+    )
+    if should_try_byoa:
+        req_dev = str(byoa_device_id or "auto").strip()
+        if req_dev.lower() == "auto":
+            chosen_dev = next((d for d in byoa_online_devs if d.get("owner_username") == uname), None) or (byoa_online_devs[0] if byoa_online_devs else None)
+        else:
+            chosen_dev = next((d for d in byoa_online_devs if d.get("device_id") == req_dev), None)
+
+        if not chosen_dev:
+            fallback_note = "所选本机 BYOA 算力节点暂未在线，已自动由云端大模型接力回应"
+        else:
+            t_emp, recall_res, _, _ = prepared_targets[0]
+            dres = byoa_dispatch.create_dispatch(
+                plugin_manager,
+                task_text=text,
+                employee=t_emp["alias"],
+                target_device=chosen_dev["device_id"],
+                permission_mode="safe",
+                requested_by=uname,
+                display_name=display_name or uname,
+                allow_failover=False,
+                room_id=room_id,
+            )
+            dst = dres.get("status")
+            if dst == "pending_approval":
+                disp_id = (dres.get("dispatch") or {}).get("id") or ""
+                note_txt = (
+                    f"[{t_emp['badge_icon']} {t_emp['alias']}（{t_emp['real_name']}）已上岗 · 已加载 {recall_res['total_active_count']} 条记忆]\n"
+                    f"⚠️ 这项操作触发了本机安全护栏（{dres.get('risk_reason')}），已暂挂单号 `{disp_id}`，请前往 **「🔌 MCP 与本机算力」** 点批准放行。"
+                )
+                with DB_LOCK:
+                    conn = get_db()
+                    try:
+                        saved_m = append_message(
+                            conn,
+                            room_id=room_id,
+                            sender_type="agent",
+                            sender_id=t_emp["id"],
+                            sender_name=f"{t_emp['alias']} · {t_emp['title']}",
+                            sender_badge=t_emp["badge_icon"],
+                            content=note_txt,
+                            meta={"mode": "byoa_pending", "engine_label": f"💻 {chosen_dev['device_name']} · 待审批", "dispatch_id": disp_id},
+                            created_by=uname,
+                        )
+                        mark_room_read(conn, uname, room_id)
+                    finally:
+                        conn.close()
+                return {
+                    "ok": True,
+                    "user_message": user_msg,
+                    "replies": [saved_m],
+                    "captured_encounters": captured_encounters,
+                    "action_receipts": action_out.get("receipts") or [],
+                    "byoa_dispatch_id": disp_id,
+                }
+
+            if dst == "queued":
+                disp_id = (dres.get("dispatch") or {}).get("id") or ""
+                deadline = time.monotonic() + 6.0
+                final_disp = None
+                while time.monotonic() < deadline:
+                    time.sleep(0.3)
+                    with DB_LOCK:
+                        conn = get_db()
+                        try:
+                            drow = byoa_dispatch.get_dispatch_by_id(conn, disp_id)
+                        finally:
+                            conn.close()
+                    if drow and drow.get("status") in ("done", "failed"):
+                        final_disp = drow
+                        break
+
+                if final_disp and final_disp.get("status") == "done":
+                    with DB_LOCK:
+                        conn = get_db()
+                        try:
+                            mrow = conn.execute(
+                                "SELECT * FROM im_messages WHERE room_id = ? AND meta_json LIKE ? ORDER BY created_at DESC LIMIT 1",
+                                (room_id, f"%{disp_id}%"),
+                            ).fetchone()
+                            if mrow:
+                                d_msg = dict(mrow)
+                                try:
+                                    d_msg["meta"] = json.loads(d_msg.pop("meta_json", "{}") or "{}")
+                                except Exception:
+                                    d_msg["meta"] = {}
+                                mark_room_read(conn, uname, room_id)
+                            else:
+                                d_msg = None
+                        finally:
+                            conn.close()
+                    if d_msg:
+                        return {
+                            "ok": True,
+                            "user_message": user_msg,
+                            "replies": [d_msg],
+                            "captured_encounters": captured_encounters,
+                            "action_receipts": action_out.get("receipts") or [],
+                            "byoa_dispatch_id": disp_id,
+                        }
+                elif final_disp and final_disp.get("status") == "failed":
+                    fallback_note = f"本机算力执行失败（{final_disp.get('error_text') or '已转云端'}），已自动由云端兜底"
+                else:
+                    q_txt = (
+                        f"[{t_emp['badge_icon']} {t_emp['alias']}（{t_emp['real_name']}）已上岗 · 已加载 {recall_res['total_active_count']} 条记忆]\n"
+                        f"⏳ 已派发给本机算力 **「{chosen_dev['device_name']}」** 处理（任务 `{disp_id}`），完成后会自动把结果回写到当前对话。"
+                    )
+                    with DB_LOCK:
+                        conn = get_db()
+                        try:
+                            saved_q = append_message(
+                                conn,
+                                room_id=room_id,
+                                sender_type="agent",
+                                sender_id=t_emp["id"],
+                                sender_name=f"{t_emp['alias']} · {t_emp['title']}",
+                                sender_badge=t_emp["badge_icon"],
+                                content=q_txt,
+                                meta={"mode": "byoa_queued", "engine_label": f"💻 {chosen_dev['device_name']} · 执行中", "dispatch_id": disp_id},
+                                created_by=uname,
+                            )
+                            mark_room_read(conn, uname, room_id)
+                        finally:
+                            conn.close()
+                    return {
+                        "ok": True,
+                        "user_message": user_msg,
+                        "replies": [saved_q],
+                        "captured_encounters": captured_encounters,
+                        "action_receipts": action_out.get("receipts") or [],
+                        "byoa_dispatch_id": disp_id,
+                    }
 
     # Step 2: Outside DB_LOCK, call LLM sequentially so @mention relay sees earlier agent output!
     reply_payloads: list[tuple[dict[str, Any], str, dict[str, Any]]] = []
@@ -549,9 +720,13 @@ def send_chat_and_reply(
             skills_context=skills_ctx,
             workflow_context=wf_proto,
             slot=slot,
+            provider_override=provider_override,
+            model_override=model_override,
         )
         if action_out.get("receipts"):
             meta["action_receipts"] = action_out["receipts"]
+        if fallback_note and "fallback_reason" not in meta:
+            meta["fallback_reason"] = fallback_note
         if isinstance(extra_meta, dict):
             meta.update(extra_meta)
         reply_payloads.append((t_emp, reply_text, meta))

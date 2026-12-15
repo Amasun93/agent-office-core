@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>数字团队 IM · AgentOffice Core</title>
-  <link rel="stylesheet" href="/static/tokens.css?v=1.0.0" />
-  <link rel="stylesheet" href="/static/im.css?v=1.0.0" />
+  <link rel="stylesheet" href="/static/tokens.css?v=2.10.0" />
+  <link rel="stylesheet" href="/static/im.css?v=2.10.0" />
 </head>
 <body>
   <div class="im-shell">
@@ -118,7 +118,10 @@
       </header>
       <div id="imMsgsScroll" class="im-msgs-scroll" style="flex:1;"></div>
       <div class="im-composer">
-        <div id="imMentionPills" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;"></div>
+        <div style="display:flex;align-items:center;gap:6px;padding-bottom:6px;">
+          <div id="imMentionPills" style="display:flex;gap:6px;overflow-x:auto;flex:1;min-width:0;"></div>
+          <select id="imEngineSelect" class="inp" style="height:28px;width:auto;max-width:155px;padding:0 6px;font-size:11px;flex-shrink:0;" title="选择本次对话走 BYOA 本机还是云端模型"></select>
+        </div>
         <div style="display:flex;gap:8px;align-items:flex-end;">
           <textarea id="imChatInp" class="textarea" rows="1" placeholder="发消息..." style="resize:none;min-height:38px;max-height:110px;"></textarea>
           <button id="imChatSend" type="button" class="btn btn-primary" style="height:38px;padding:0 14px;">发送</button>
@@ -133,7 +136,7 @@
   </div>
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/pixel_office.js?v=1.0.0"></script>
-  <script src="/static/im.js?v=1.0.0"></script>
+  <script src="/static/pixel_office.js?v=2.10.0"></script>
+  <script src="/static/im.js?v=2.10.0"></script>
 </body>
 </html>

@@ -31,11 +31,14 @@
     capEmpId: '',
     capData: null,
     _recEmpId: '',
-    appVersion: 'v2.9.1',
-    latestVersion: 'v2.9.1',
+    appVersion: 'v2.10.0',
+    latestVersion: 'v2.10.0',
     llmConfig: null,
     llmBalances: null,
     byoaOverview: null,
+    chatEngines: null,
+    engineChoice: null,
+    openEnginePicker: '',
     officeSnap: null,
     officeStage: null,
     currentTab: 'home',
@@ -251,9 +254,19 @@
         e.preventDefault();
         openCmdPalette();
       } else if (e.key === 'Escape') {
+        if (state.openEnginePicker) {
+          state.openEnginePicker = '';
+          renderAllEnginePickers();
+        }
         const cp = document.getElementById('cmdPaletteBackdrop');
         if (cp && !cp.classList.contains('hidden')) closeCmdPalette();
         else closeModal();
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (state.openEnginePicker && !e.target.closest('.engine-picker-wrap')) {
+        state.openEnginePicker = '';
+        renderAllEnginePickers();
       }
     });
     const cmdInp = document.getElementById('cmdPaletteInput');
@@ -375,8 +388,9 @@
       state.officeTree = boot.office_tree || [];
       state.workflows = boot.workflows || [];
       state.workflowRuns = boot.workflow_runs || [];
-      state.appVersion = boot.app_version || 'v2.9.1';
+      state.appVersion = boot.app_version || 'v2.10.0';
       state.latestVersion = boot.latest_version || state.appVersion;
+      if (boot.chat_engines) state.chatEngines = boot.chat_engines;
       state.publicDefaultPwdRisk = !!boot.public_default_pwd_risk;
       state.officeSnap = boot.office || null;
       state.onboardingProgress = boot.onboarding_progress || null;
@@ -417,6 +431,7 @@
     }
     renderPluginNav();
     renderHomeWidgets();
+    renderAllEnginePickers();
     if (state.currentTab === 'plugins') renderPluginMarket();
 
     if (llmRes.ok) {
@@ -1188,9 +1203,17 @@
     box.textContent = '';
     if (sendBtn) sendBtn.disabled = true;
 
+    const curEng = _getEngineChoice();
     const res = await api('/api/chat/dispatch', {
       method: 'POST',
-      body: { content: text, auto_onboard: autoRoute !== false },
+      body: {
+        content: text,
+        auto_onboard: autoRoute !== false,
+        engine_mode: curEng.mode || 'auto',
+        byoa_device_id: curEng.device_id || '',
+        provider: curEng.mode === 'cloud' ? (curEng.provider || '') : '',
+        model: curEng.mode === 'cloud' ? (curEng.model || '') : '',
+      },
     });
     if (sendBtn) sendBtn.disabled = false;
     if (!res.ok) {
@@ -1205,17 +1228,204 @@
       recBox.innerHTML = renderReceiptPillsHtml(res.action_receipts);
       recBox.classList.remove('hidden');
     }
+    const repObj = (res.replies && res.replies[0]) || null;
+    const engBadge = (repObj && repObj.meta && repObj.meta.engine_label) ? ` · ${repObj.meta.engine_label}` : '';
     const autoBadge = res.auto_onboarded ? '（已为你自动请上岗）' : '';
-    meta.textContent = `${targetEmp.badge_icon || ''} ${targetEmp.alias} · ${targetEmp.title}${autoBadge}`;
+    meta.textContent = `${targetEmp.badge_icon || ''} ${targetEmp.alias} · ${targetEmp.title}${autoBadge}${engBadge}`;
     if (jumpBtn && targetEmp.id) {
       jumpBtn.onclick = () => openDmWith(targetEmp.id);
     }
-    const repObj = (res.replies && res.replies[0]) || null;
     const reply = repObj ? repObj.content : '已收到';
     const parsedHome = parseAgentBubbleDisplay(reply, repObj && repObj.meta);
     box.innerHTML = `${parsedHome.fallbackReason ? `<div class="msg-fb-note">☁️ ${esc(parsedHome.fallbackReason)}</div>` : ''}${renderChatMarkdown(parsedHome.cleanText || reply)}`;
     box.classList.add('md-prose');
     loadAllMeta();
+  }
+
+  function _getEngineChoice() {
+    if (state.engineChoice && typeof state.engineChoice === 'object') return state.engineChoice;
+    try {
+      const parsed = JSON.parse(localStorage.getItem('aoc_chat_engine_choice') || 'null');
+      if (parsed && typeof parsed === 'object' && parsed.mode) {
+        state.engineChoice = parsed;
+        return parsed;
+      }
+    } catch {}
+    state.engineChoice = { mode: 'auto', device_id: '', provider: '', model: '' };
+    return state.engineChoice;
+  }
+
+  function _saveEngineChoice(obj) {
+    state.engineChoice = Object.assign({ mode: 'auto', device_id: '', provider: '', model: '' }, obj || {});
+    try { localStorage.setItem('aoc_chat_engine_choice', JSON.stringify(state.engineChoice)); } catch {}
+  }
+
+  function _shortProvName(name) {
+    return String(name || '').replace(/（.*?）|\(.*?\)/g, '').split('·')[0].trim() || String(name || '');
+  }
+
+  function renderAllEnginePickers() {
+    _renderSingleEnginePicker('homeModelPickerMount');
+    _renderSingleEnginePicker('deskModelPickerMount');
+  }
+
+  function _renderSingleEnginePicker(mountId) {
+    const mount = document.getElementById(mountId);
+    if (!mount) return;
+    const cat = state.chatEngines || {};
+    const devs = cat.byoa_devices || [];
+    const models = cat.cloud_models || [];
+    const cur = _getEngineChoice();
+    const pSlot = cat.primary_slot || {};
+
+    let pillCls = '';
+    let pillDot = '';
+    let pillTxt = '🤖 智能默认';
+
+    if (cur.mode === 'byoa') {
+      const dev = devs.find((d) => d.device_id === cur.device_id) || devs[0];
+      if (dev && dev.online) {
+        pillCls = 'is-byoa-on';
+        pillDot = '<span class="engine-dot is-on"></span>';
+        pillTxt = `BYOA · ${dev.device_name}`;
+      } else if (dev) {
+        pillCls = 'is-byoa-off';
+        pillDot = '<span class="engine-dot"></span>';
+        pillTxt = `${dev.device_name} 离线·兜底`;
+      } else {
+        pillTxt = '💻 配置 BYOA';
+      }
+    } else if (cur.mode === 'cloud' && cur.model) {
+      const cm = models.find((m) => m.provider === cur.provider && m.model === cur.model);
+      const pName = cm ? _shortProvName(cm.provider_name) : cur.provider;
+      pillTxt = `☁️ ${pName} · ${cur.model}`;
+    } else {
+      const onDev = devs.find((d) => d.online);
+      if (cat.default_strategy === 'byoa_first' && onDev) {
+        pillCls = 'is-byoa-on';
+        pillDot = '<span class="engine-dot is-on"></span>';
+        pillTxt = `自动优先 · ${onDev.device_name}`;
+      } else if (cat.any_cloud_configured && pSlot.model) {
+        pillTxt = `☁️ 默认 · ${pSlot.model}`;
+      } else {
+        pillTxt = '🤖 智能默认 · 切模型';
+      }
+    }
+
+    const isOpen = state.openEnginePicker === mountId;
+    let menuHtml = '';
+    if (isOpen) {
+      const devRows = devs.length
+        ? devs.map((d) => {
+            const active = cur.mode === 'byoa' && cur.device_id === d.device_id;
+            const caps = (d.capabilities && d.capabilities.length) ? d.capabilities.join('/') : '本机节点';
+            return `
+              <button type="button" class="engine-opt ${active ? 'is-active' : ''}" onclick="AOC.selectChatEngine('byoa','${esc(d.device_id)}','','')">
+                <div class="engine-opt-main">
+                  <div class="engine-opt-title"><span class="engine-dot ${d.online ? 'is-on' : ''}"></span><span>${esc(d.device_name)}</span></div>
+                  <div class="engine-opt-sub">${d.online ? '在线就绪' : '当前离线（自动切云端兜底）'} · ${esc(caps)}</div>
+                </div>
+                <span class="badge-soft ${d.online ? 'badge-green' : ''}">${active ? '当前' : (d.online ? '在线' : '离线')}</span>
+              </button>
+            `;
+          }).join('')
+        : '<div class="muted" style="font-size:11.5px;padding:4px 8px;">尚未绑定家里 Mac mini 或办公室电脑</div>';
+
+      const cloudRows = models.map((m) => {
+        const active = cur.mode === 'cloud' && cur.provider === m.provider && cur.model === m.model;
+        return `
+          <button type="button" class="engine-opt ${active ? 'is-active' : ''}" style="${m.configured ? '' : 'opacity:0.62;'}" onclick="AOC.selectChatEngine('cloud','','${esc(m.provider)}','${esc(m.model)}')">
+            <div class="engine-opt-main">
+              <div class="engine-opt-title"><span>☁️ ${esc(m.model)}</span>${m.is_primary ? '<span class="badge-soft badge-blue" style="font-size:10px;">主力</span>' : ''}</div>
+              <div class="engine-opt-sub">${esc(m.provider_name)} · ${m.configured ? '密钥已配好' : '未填密钥（需先去设置）'}</div>
+            </div>
+            ${active ? '<span class="badge-soft badge-green">已选</span>' : ''}
+          </button>
+        `;
+      }).join('');
+
+      menuHtml = `
+        <div class="engine-menu" onclick="event.stopPropagation()">
+          <button type="button" class="engine-opt ${cur.mode === 'auto' ? 'is-active' : ''}" onclick="AOC.selectChatEngine('auto','','','')">
+            <div class="engine-opt-main">
+              <div class="engine-opt-title">🔄 智能默认（自动调度）</div>
+              <div class="engine-opt-sub">本机 BYOA 在线优先 0 扣费 · 离线自动切云端模型</div>
+            </div>
+            ${cur.mode === 'auto' ? '<span class="badge-soft badge-blue">默认</span>' : ''}
+          </button>
+
+          <div class="engine-sec-lbl">💻 本机 BYOA 算力（0 云端大模型扣费）</div>
+          ${devRows}
+          <button type="button" class="engine-opt" onclick="AOC.selectChatEngine('_close','','','');AOC.openBindByoaModal()">
+            <div class="engine-opt-main">
+              <div class="engine-opt-title" style="color:var(--accent);">💻 ${devs.length ? '新增 / 配置我的 BYOA 电脑 ›' : '配置我的 BYOA 电脑（支持 Codex / Ollama）›'}</div>
+              <div class="engine-opt-sub">一键复制指令给电脑 AI 自动接入</div>
+            </div>
+          </button>
+
+          <div class="engine-sec-lbl">☁️ 云端大模型 API（按次/Token 计费）</div>
+          ${cloudRows}
+          <button type="button" class="engine-opt" onclick="AOC.selectChatEngine('_close','','','');AOC.switchTab('settings')">
+            <div class="engine-opt-main">
+              <div class="engine-opt-title" style="color:var(--accent);">⚙️ 管理 AI 密钥与查实时余额 ›</div>
+            </div>
+          </button>
+        </div>
+      `;
+    }
+
+    mount.innerHTML = `
+      <button type="button" class="engine-pill-btn ${pillCls}" onclick="AOC.toggleEnginePicker('${esc(mountId)}', event)" title="点击切换本次对话使用的本机 BYOA 或云端大模型">
+        ${pillDot}
+        <span class="engine-pill-lbl">${esc(pillTxt)}</span>
+        <span style="font-size:10px;opacity:0.7;">▾</span>
+      </button>
+      ${menuHtml}
+    `;
+  }
+
+  async function toggleEnginePicker(mountId, ev) {
+    if (ev) ev.stopPropagation();
+    if (state.openEnginePicker === mountId) {
+      state.openEnginePicker = '';
+      renderAllEnginePickers();
+      return;
+    }
+    state.openEnginePicker = mountId;
+    renderAllEnginePickers();
+    const fresh = await api('/api/chat/engines').catch(() => null);
+    if (fresh && fresh.ok && state.openEnginePicker === mountId) {
+      state.chatEngines = fresh;
+      renderAllEnginePickers();
+    }
+  }
+
+  function selectChatEngine(mode, deviceId, provider, model) {
+    state.openEnginePicker = '';
+    if (mode === '_close') {
+      renderAllEnginePickers();
+      return;
+    }
+    _saveEngineChoice({
+      mode: mode || 'auto',
+      device_id: deviceId || '',
+      provider: provider || '',
+      model: model || '',
+    });
+    renderAllEnginePickers();
+    if (mode === 'cloud') {
+      const cat = state.chatEngines || {};
+      const cm = (cat.cloud_models || []).find((m) => m.provider === provider && m.model === model);
+      if (cm && !cm.configured) {
+        toast(`已选中 ${model}（请先在「系统与 AI 设置」填入该平台密钥）`);
+        return;
+      }
+      toast(`已切换模型：${model}`);
+    } else if (mode === 'byoa') {
+      toast('已切换为指定 BYOA 本机算力优先执行');
+    } else {
+      toast('已切换为智能默认调度');
+    }
   }
 
   function quickHomeAsk(q) {
@@ -1314,7 +1524,9 @@
         bodyHtml = renderChatMarkdown(parsed.cleanText || m.content);
       }
       const modeTag = cls === 'is-agent'
-        ? ((m.meta && m.meta.mode === 'llm') ? `☁️ ${(m.meta && m.meta.model) || '云端大模型'}` : '💬 快捷应答')
+        ? ((m.meta && m.meta.engine_label)
+            ? String(m.meta.engine_label)
+            : ((m.meta && m.meta.mode === 'llm') ? `☁️ ${(m.meta && m.meta.model) || '云端大模型'}` : '💬 快捷应答'))
         : '';
       return `
         <div class="msg-row ${cls}">
@@ -1347,7 +1559,18 @@
     if (!text || !state.activeRoomId) return;
     const btn = document.getElementById('deskSendBtn');
     btn.disabled = true;
-    const res = await api('/api/im/send', { method: 'POST', body: { room_id: state.activeRoomId, content: text } });
+    const curEng = _getEngineChoice();
+    const res = await api('/api/im/send', {
+      method: 'POST',
+      body: {
+        room_id: state.activeRoomId,
+        content: text,
+        engine_mode: curEng.mode || 'auto',
+        byoa_device_id: curEng.device_id || '',
+        provider: curEng.mode === 'cloud' ? (curEng.provider || '') : '',
+        model: curEng.mode === 'cloud' ? (curEng.model || '') : '',
+      },
+    });
     btn.disabled = false;
     if (!res.ok) return toast(res.error || '发送失败');
     inp.value = '';
@@ -5309,6 +5532,8 @@
     renderByoaHub,
     copyByoaAiPrompt,
     openBindByoaModal,
+    toggleEnginePicker,
+    selectChatEngine,
     saveByoaStrategy,
     decideByoaDispatch,
     deleteByoaDevice,

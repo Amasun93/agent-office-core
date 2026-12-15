@@ -8,6 +8,7 @@
     market: [],
     tickets: [],
     activeRoomId: '',
+    chatEngines: null,
     miniStage: null,
     tab: 'messages',
   };
@@ -89,9 +90,11 @@
     if (boot.ok) {
       st.employees = boot.employees || [];
       st.market = boot.market || [];
+      st.chatEngines = boot.chat_engines || st.chatEngines;
       document.getElementById('imStudioBadge').textContent = (boot.settings && boot.settings.studio_name) || '工作室';
       renderContacts();
       renderMiniOffice(boot.office);
+      renderImEngineSelect();
     }
     await Promise.all([refreshRooms(), refreshTickets()]);
   }
@@ -275,13 +278,65 @@
     if (!isPoll || nearBottom) sc.scrollTop = sc.scrollHeight;
   }
 
+  function _loadImEngineChoice() {
+    try {
+      const p = JSON.parse(localStorage.getItem('aoc_chat_engine_choice') || 'null');
+      if (p && typeof p === 'object' && p.mode) return p;
+    } catch {}
+    return { mode: 'auto', device_id: '', provider: '', model: '' };
+  }
+
+  function renderImEngineSelect() {
+    const sel = document.getElementById('imEngineSelect');
+    if (!sel) return;
+    const cat = st.chatEngines || {};
+    const devs = cat.byoa_devices || [];
+    const models = (cat.cloud_models || []).filter((m) => m.configured);
+    const cur = _loadImEngineChoice();
+    const opts = ['<option value="auto">🔄 智能默认</option>'];
+    devs.forEach((d) => {
+      opts.push(`<option value="byoa:${esc(d.device_id)}">${d.online ? '🟢' : '⚪'} BYOA · ${esc(d.device_name)}</option>`);
+    });
+    models.forEach((m) => {
+      opts.push(`<option value="cloud:${esc(m.provider)}:${esc(m.model)}">☁️ ${esc(m.model)}</option>`);
+    });
+    sel.innerHTML = opts.join('');
+    let val = 'auto';
+    if (cur.mode === 'byoa' && cur.device_id) val = `byoa:${cur.device_id}`;
+    else if (cur.mode === 'cloud' && cur.provider && cur.model) val = `cloud:${cur.provider}:${cur.model}`;
+    sel.value = opts.some((o) => o.includes(`value="${esc(val)}"`)) ? val : 'auto';
+    sel.onchange = () => {
+      const v = sel.value || 'auto';
+      let next = { mode: 'auto', device_id: '', provider: '', model: '' };
+      if (v.startsWith('byoa:')) {
+        next = { mode: 'byoa', device_id: v.slice(5), provider: '', model: '' };
+      } else if (v.startsWith('cloud:')) {
+        const rest = v.slice(6);
+        const idx = rest.indexOf(':');
+        next = { mode: 'cloud', device_id: '', provider: rest.slice(0, idx), model: rest.slice(idx + 1) };
+      }
+      try { localStorage.setItem('aoc_chat_engine_choice', JSON.stringify(next)); } catch {}
+    };
+  }
+
   async function sendChat() {
     const inp = document.getElementById('imChatInp');
     const txt = inp.value.trim();
     if (!txt || !st.activeRoomId) return;
+    const eng = _loadImEngineChoice();
     const btn = document.getElementById('imChatSend');
     btn.disabled = true;
-    const res = await api('/api/im/send', { method: 'POST', body: { room_id: st.activeRoomId, content: txt } });
+    const res = await api('/api/im/send', {
+      method: 'POST',
+      body: {
+        room_id: st.activeRoomId,
+        content: txt,
+        engine_mode: eng.mode || 'auto',
+        byoa_device_id: eng.device_id || '',
+        provider: eng.mode === 'cloud' ? (eng.provider || '') : '',
+        model: eng.mode === 'cloud' ? (eng.model || '') : '',
+      },
+    });
     btn.disabled = false;
     if (res.ok) {
       inp.value = '';

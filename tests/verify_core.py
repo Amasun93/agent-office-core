@@ -381,9 +381,9 @@ def main() -> None:
         assert st == 200 and bkp["ok"] and "mcp_token" not in json.dumps(bkp) and "password_hash" not in json.dumps(bkp)
         print("[PASS] DSM Studio OS (Dual Changelog, Wish Workshop, Ctrl+K Search, Safe Backup) OK")
 
-        # v2.4.0 / v2.5.0 / v2.6.0 / v2.7.0 / v2.8.0 / v2.9.0 / v2.9.1 Checks
+        # v2.4.0 / v2.5.0 / v2.6.0 / v2.7.0 / v2.8.0 / v2.9.0 / v2.9.1 / v2.10.0 Checks
         st, hlth = c.req("GET", "/api/health")
-        assert st == 200 and hlth["version"] == "2.9.1", f"Expected v2.9.1, got {hlth}"
+        assert st == 200 and hlth["version"] == "2.10.0", f"Expected v2.10.0, got {hlth}"
 
         st, sc1 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "周五下午2点安排车贴打样测试"})
         assert st == 200 and sc1["ok"] and "[📋 阿秘（秦秘）日程秘书]" in sc1["reply"]
@@ -613,7 +613,7 @@ def main() -> None:
 
         # v2.7.0 Checks: Upgrade Status, Read-Only MCP Upgrade Assessment & Isolated Git One-Click Upgrade + Conflict Protection
         st_us, us_res = c.req("GET", "/api/upgrade/status")
-        assert st_us == 200 and us_res["app_version"] == "v2.9.1" and us_res["personalizations"]["user_memories_count"] >= 1
+        assert st_us == 200 and us_res["app_version"] == "v2.10.0" and us_res["personalizations"]["user_memories_count"] >= 1
         st_mc, mc_res = c.req(
             "POST",
             "/mcp",
@@ -724,6 +724,16 @@ def main() -> None:
             st_mbal, mbal = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 37, "method": "tools/call", "params": {"name": "get_ai_provider_balances", "arguments": {"refresh": False}}}, extra_headers={"Authorization": f"Bearer {ro_bal_k['raw_token']}"})
             assert st_mbal == 200 and "¥5.20" in mbal["result"]["content"][0]["text"]
             c.req("POST", f"/api/mcp/keys/{ro_bal_k['key']['id']}/revoke", {})
+
+            # v2.10.0 Checks: Unified Chat Engine Catalog, Explicit Cloud Model Override & Offline BYOA Failover
+            st_eng, eng_res = c.req("GET", "/api/chat/engines")
+            assert st_eng == 200 and eng_res["ok"] and any(d["device_id"] == "test-mac" and d["online"] for d in eng_res["byoa_devices"])
+            assert any(m["provider"] == "deepseek" and m["configured"] for m in eng_res["cloud_models"])
+            st_cld, cld_res = c.req("POST", "/api/im/send", {"room_id": "grp:all-team", "content": "@阿秘 测试指定云端模型", "engine_mode": "cloud", "provider": "deepseek", "model": "deepseek-chat"})
+            assert st_cld == 200 and cld_res["ok"] and cld_res["replies"][0]["meta"]["mode"] == "llm" and "deepseek-chat" in cld_res["replies"][0]["meta"]["engine_label"]
+            st_fb, fb_res = c.req("POST", "/api/chat/dispatch", {"content": "@阿秘 测试离线BYOA切云端兜底", "engine_mode": "byoa", "byoa_device_id": "offline-ghost-pc"})
+            assert st_fb == 200 and fb_res["ok"] and fb_res["replies"][0]["meta"].get("fallback_reason")
+            print("[PASS] v2.10.0 Unified Chat Engine Catalog, Explicit Cloud Model & BYOA Failover OK")
 
             # Clean clear key endpoint restores unconfigured state
             for p_clr in ("deepseek", "kimi", "siliconflow", "doubao"):

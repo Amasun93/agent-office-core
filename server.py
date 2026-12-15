@@ -826,6 +826,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     workflow_runs = org_capabilities.list_workflow_runs(conn, limit=25)
                     changelog_info = studio_os.list_changelog(conn, limit=5)
                     cached_upg = upgrade_manager.get_cached_check(conn)
+                    chat_engines = byoa_dispatch.build_chat_engine_catalog(conn)
                 finally:
                     conn.close()
             step_profile = bool(not user.get("must_change_pwd") or settings.get("studio_name", "我的数字工作室") != "我的数字工作室")
@@ -857,9 +858,18 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     "office": office,
                     "pending_approvals": pending_approvals,
                     "onboarding_progress": onboarding_progress,
+                    "chat_engines": chat_engines,
                     "public_default_pwd_risk": bool(user.get("must_change_pwd") and not self._is_loopback_request()),
                 },
             )
+
+        if path == "/api/chat/engines":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, byoa_dispatch.build_chat_engine_catalog(conn))
+                finally:
+                    conn.close()
 
         if path == "/api/departments":
             with db.DB_LOCK:
@@ -1624,6 +1634,10 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 username=user["username"],
                 display_name=user["display_name"],
                 slot=str(body.get("slot") or "primary"),
+                engine_mode=str(body.get("engine_mode") or "auto"),
+                byoa_device_id=str(body.get("byoa_device_id") or ""),
+                provider_override=str(body.get("provider") or ""),
+                model_override=str(body.get("model") or ""),
                 plugin_context_fn=PLUGIN_MANAGER.build_agent_plugin_context,
                 plugin_manager=PLUGIN_MANAGER,
             )
@@ -1963,6 +1977,10 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 username=user["username"],
                 display_name=user["display_name"],
                 slot=str(body.get("slot") or "primary"),
+                engine_mode=str(body.get("engine_mode") or "auto"),
+                byoa_device_id=str(body.get("byoa_device_id") or ""),
+                provider_override=str(body.get("provider") or ""),
+                model_override=str(body.get("model") or ""),
                 plugin_context_fn=PLUGIN_MANAGER.build_agent_plugin_context,
                 plugin_manager=PLUGIN_MANAGER,
             )

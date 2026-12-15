@@ -13,9 +13,19 @@ from typing import Any
 
 from core.db import BASE_DIR, now_str
 
-APP_VERSION = "2.9.1"
+APP_VERSION = "2.10.0"
 
 BUILTIN_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v2.10.0",
+        "title": "全端统一「BYOA 本机算力 / 云端模型」下拉选择器（首页 + 消息 + 手机 IM）",
+        "date": "2026-12-15",
+        "author": "系统内置",
+        "items": [
+            {"tag": "选择器", "tone": "blue", "text": "在首页对话中枢、桌面消息聊天室与手机端 IM 同步上线算力与模型切换胶囊：一屏在「智能默认 / 本机 BYOA 算力节点 / 各云端大模型」之间秒切，未绑定节点点一下直达一键配置弹窗"},
+            {"tag": "双兜底", "tone": "green", "text": "支持点选某台电脑后直接走 BYOA 本地拉取并在对话气泡展示来源角标；电脑离线或未接时自动平滑回退云端大模型"},
+        ],
+    },
     {
         "version": "v2.9.1",
         "title": "BYOA 本机算力升级：未配置一键复制给 AI 自动接入 + 多 CLI 引擎支持",

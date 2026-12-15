@@ -74,6 +74,9 @@ def init_byoa_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_byoa_disp_dev ON byoa_dispatches(target_device_id, status, created_at);
         """
     )
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(byoa_dispatches)").fetchall()}
+    if "room_id" not in cols:
+        conn.execute("ALTER TABLE byoa_dispatches ADD COLUMN room_id TEXT NOT NULL DEFAULT ''")
     conn.commit()
 
 
@@ -244,6 +247,7 @@ def create_dispatch(
     max_hops: int = 3,
     hop_chain: list[str] | None = None,
     handoff_ticket_id: str = "",
+    room_id: str = "",
 ) -> dict[str, Any]:
     from core import auto_review, hr_workforce, im_collab
 
@@ -297,8 +301,8 @@ def create_dispatch(
                     INSERT INTO byoa_dispatches(
                         id, target_device_id, actual_route, agent_id, agent_alias, task_text,
                         permission_mode, status, risk_reason, dispatch_hop, max_hops, hop_chain_json,
-                        handoff_ticket_id, requested_by, created_at, updated_at
-                    ) VALUES (?, ?, 'pending_approval', ?, ?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?)
+                        handoff_ticket_id, requested_by, room_id, created_at, updated_at
+                    ) VALUES (?, ?, 'pending_approval', ?, ?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         disp_id,
@@ -313,6 +317,7 @@ def create_dispatch(
                         json.dumps(next_chain, ensure_ascii=False),
                         handoff_ticket_id,
                         requested_by,
+                        room_id,
                         ts,
                         ts,
                     ),
@@ -335,8 +340,8 @@ def create_dispatch(
                     INSERT INTO byoa_dispatches(
                         id, target_device_id, actual_route, agent_id, agent_alias, task_text,
                         permission_mode, status, risk_reason, dispatch_hop, max_hops, hop_chain_json,
-                        handoff_ticket_id, requested_by, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', '', ?, ?, ?, ?, ?, ?, ?)
+                        handoff_ticket_id, requested_by, room_id, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', '', ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         disp_id,
@@ -351,6 +356,7 @@ def create_dispatch(
                         json.dumps(next_chain, ensure_ascii=False),
                         handoff_ticket_id,
                         requested_by,
+                        room_id,
                         ts,
                         ts,
                     ),
@@ -371,9 +377,9 @@ def create_dispatch(
             conn.close()
 
     # Cloud / Studio LLM Failover completely OUTSIDE DB_LOCK!
-    room_id = f"dm:{requested_by}:{emp['id']}"
+    fail_room_id = room_id or f"dm:{requested_by}:{emp['id']}"
     chat_res = im_collab.send_chat_and_reply(
-        room_id=room_id,
+        room_id=fail_room_id,
         user_text=clean_task,
         username=requested_by,
         display_name=display_name,
@@ -535,16 +541,24 @@ def complete_dispatch(
     )
 
     emp = hr_workforce.get_employee(conn, disp["agent_id"])
+    msg_id = ""
     if emp:
-        room_id = f"dm:{disp['requested_by']}:{emp['id']}"
-        im_collab.ensure_dm_room(conn, disp["requested_by"], emp)
-        badge_msg = f"[💻 {dname} · {emp['alias']} 本机算力回执]\n{clean_out}"
+        target_room = str(disp.get("room_id") or "").strip() or f"dm:{disp['requested_by']}:{emp['id']}"
+        if target_room.startswith("dm:"):
+            im_collab.ensure_dm_room(conn, disp["requested_by"], emp)
+        badge_msg = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 0 条记忆]\n{clean_out}"
+        msg_id = "msg_" + secrets.token_hex(6)
+        msg_meta = {
+            "mode": "byoa",
+            "engine_label": f"💻 {dname}",
+            "dispatch_id": dispatch_id,
+        }
         conn.execute(
             """
             INSERT INTO im_messages(id, room_id, sender_type, sender_id, sender_name, sender_badge, content, meta_json, created_at)
-            VALUES (?, ?, 'agent', ?, ?, ?, ?, '{}', ?)
+            VALUES (?, ?, 'agent', ?, ?, ?, ?, ?, ?)
             """,
-            ("msg_" + secrets.token_hex(6), room_id, emp["id"], f"{emp['alias']}（{emp['real_name']}）", emp["badge_icon"], badge_msg, ts),
+            (msg_id, target_room, emp["id"], f"{emp['alias']} · {emp['title']}", emp["badge_icon"], badge_msg, json.dumps(msg_meta, ensure_ascii=False), ts),
         )
         auto_review.record_work_receipt(
             conn,
@@ -559,7 +573,59 @@ def complete_dispatch(
         im_collab.act_on_ticket(conn, disp["handoff_ticket_id"], "complete", note=f"本机 {dname} 执行完成", actor=dname)
 
     conn.commit()
-    return {"ok": True, "status": "done"}
+    return {"ok": True, "status": "done", "message_id": msg_id}
+
+
+def get_dispatch_by_id(conn: sqlite3.Connection, dispatch_id: str) -> dict[str, Any] | None:
+    init_byoa_schema(conn)
+    row = conn.execute("SELECT * FROM byoa_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def build_chat_engine_catalog(conn: sqlite3.Connection) -> dict[str, Any]:
+    from core import llm_gateway
+
+    init_byoa_schema(conn)
+    strategy = get_engine_strategy(conn)
+    devs = list_devices(conn)
+    online_devs = [d for d in devs if d.get("online")]
+    llm_cfg = llm_gateway.get_public_llm_config()
+    p_slot = llm_cfg.get("primary_slot") or {}
+
+    cloud_models: list[dict[str, Any]] = []
+    provs = llm_cfg.get("providers") or []
+    ordered_provs = sorted(provs, key=lambda x: (0 if x.get("configured") else 1))
+    for p in ordered_provs:
+        pid = str(p.get("id") or "")
+        pname = str(p.get("name") or pid)
+        candidates: list[str] = []
+        for m in [p.get("primary_model"), p.get("fast_model"), *(p.get("suggested_models") or [])]:
+            ms = str(m or "").strip()
+            if ms and ms not in candidates:
+                candidates.append(ms)
+        if not p.get("configured"):
+            candidates = candidates[:1]
+        for idx, m in enumerate(candidates):
+            cloud_models.append(
+                {
+                    "provider": pid,
+                    "provider_name": pname,
+                    "model": m,
+                    "configured": bool(p.get("configured")),
+                    "is_primary": bool(pid == p_slot.get("provider") and m == p_slot.get("model")),
+                    "is_fast": bool(m == p.get("fast_model") and idx > 0),
+                }
+            )
+
+    return {
+        "ok": True,
+        "default_strategy": strategy,
+        "byoa_devices": devs,
+        "online_byoa_count": len(online_devs),
+        "cloud_models": cloud_models,
+        "primary_slot": p_slot,
+        "any_cloud_configured": bool(llm_cfg.get("any_configured")),
+    }
 
 
 def approve_or_reject_dispatch(conn: sqlite3.Connection, dispatch_id: str, approve: bool) -> dict[str, Any]:

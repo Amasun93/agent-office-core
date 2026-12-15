@@ -167,7 +167,7 @@
     0 12px 34px -16px rgba(15, 23, 42, 0.06),
     inset 0 1px 0 rgba(255, 255, 255, 0.95);
   text-align: center;
-  overflow: hidden;
+  overflow: visible;
 }
 .hero-top-meta {
   display: flex;
@@ -1376,4 +1376,129 @@ body.side-collapsed .sidebar .nav-btn {
 .llm-bal-bar.is-depleted, .llm-bal-bar.is-error { border-color: rgba(220, 38, 38, 0.35); background: #fef2f2; }
 @media (max-width: 720px) {
   .pb-grid { grid-template-columns: 1fr; }
+}
+
+/* Unified Chat Engine Picker (BYOA + Cloud Models) */
+.engine-picker-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.engine-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: #f8fafc;
+  color: var(--text-1);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 230px;
+  white-space: nowrap;
+  transition: border-color 0.14s var(--ease-out), background-color 0.14s var(--ease-out);
+}
+.engine-pill-btn:hover {
+  border-color: rgba(0, 113, 227, 0.4);
+  background: #ffffff;
+}
+.engine-pill-btn.is-byoa-on {
+  background: rgba(22, 163, 74, 0.08);
+  border-color: rgba(22, 163, 74, 0.28);
+  color: #15803d;
+}
+.engine-pill-btn.is-byoa-off {
+  background: #f1f5f9;
+  color: var(--text-2);
+}
+.engine-pill-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.engine-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+.engine-dot.is-on { background: #16a34a; }
+.engine-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 318px;
+  max-width: calc(100vw - 28px);
+  max-height: 380px;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 14px;
+  padding: 8px;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.16);
+  z-index: 90;
+  text-align: left;
+}
+.msg-composer .engine-menu {
+  top: auto;
+  bottom: calc(100% + 8px);
+  max-height: 330px;
+}
+.engine-sec-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-3);
+  padding: 6px 8px 4px;
+}
+.engine-opt {
+  width: 100%;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 7px 9px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+}
+.engine-opt:hover { background: #f1f5f9; }
+.engine-opt.is-active { background: var(--accent-soft); color: var(--accent); }
+.engine-opt-main {
+  min-width: 0;
+  flex: 1;
+}
+.engine-opt-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.engine-opt.is-active .engine-opt-title { color: var(--accent); }
+.engine-opt-sub {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 640px) {
+  .hero-composer-actions {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .engine-pill-btn {
+    max-width: 175px;
+  }
 }
