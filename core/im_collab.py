@@ -85,6 +85,13 @@ def init_im_schema(conn: sqlite3.Connection) -> None:
         """,
         (ts, ts),
     )
+    tkt_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(handoff_tickets)").fetchall()}
+    for col, ddl in (
+        ("work_item_id", "TEXT NOT NULL DEFAULT ''"),
+        ("workflow_run_id", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col not in tkt_cols:
+            conn.execute(f"ALTER TABLE handoff_tickets ADD COLUMN {col} {ddl}")
     conn.commit()
 
 
@@ -775,7 +782,12 @@ def create_handoff_ticket(
     status: str = "awaiting_human",
     deliverable_note: str = "",
     created_by: str = "admin",
+    work_item_id: str = "",
+    workflow_run_id: str = "",
+    sync_work_item: bool = True,
 ) -> dict[str, Any]:
+    from core import work_items
+
     init_im_schema(conn)
     emp = hr_workforce.get_employee(conn, to_agent_identifier)
     if not emp:
@@ -797,8 +809,8 @@ def create_handoff_ticket(
     conn.execute(
         """
         INSERT INTO handoff_tickets
-            (id, short_code, title, from_actor, to_agent_id, to_agent_name, status, detail, deliverable_note, rework_count, comments_json, created_by, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+            (id, short_code, title, from_actor, to_agent_id, to_agent_name, status, detail, deliverable_note, rework_count, comments_json, work_item_id, workflow_run_id, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
         """,
         (
             tid,
@@ -811,11 +823,49 @@ def create_handoff_ticket(
             str(detail or "").strip(),
             str(deliverable_note or "").strip(),
             json.dumps(comments, ensure_ascii=False),
+            str(work_item_id or ""),
+            str(workflow_run_id or ""),
             created_by,
             ts,
             ts,
         ),
     )
+    if sync_work_item:
+        wk_status = "waiting_you" if st == "awaiting_human" else ("done" if st == "completed" else "running")
+        if work_item_id:
+            work_items.link(
+                conn,
+                work_item_id,
+                ticket_id=tid,
+                workflow_run_id=workflow_run_id,
+                owner_agent_id=emp["id"],
+                owner_alias=emp["alias"],
+                commit=False,
+            )
+            work_items.set_status(
+                conn,
+                work_item_id,
+                wk_status,
+                event_text=f"已关联交接单 {short_code}（→ {emp['alias']}）",
+                actor=from_actor or created_by,
+                commit=False,
+            )
+        else:
+            wk = work_items.create_work_item(
+                conn,
+                title=str(title or "跨岗协同交接").strip()[:80],
+                brief=str(detail or "").strip(),
+                source="ticket",
+                status=wk_status,
+                owner_agent_id=emp["id"],
+                owner_alias=emp["alias"],
+                ticket_id=tid,
+                workflow_run_id=workflow_run_id,
+                created_by=created_by,
+                event_text=f"{short_code} 已交接给 {emp['alias']}",
+                commit=False,
+            )
+            conn.execute("UPDATE handoff_tickets SET work_item_id = ? WHERE id = ?", (wk["id"], tid))
     conn.commit()
     return {"ok": True, "ticket": get_ticket(conn, tid)}
 
@@ -844,6 +894,7 @@ def act_on_ticket(
     *,
     note: str = "",
     actor: str = "admin",
+    sync_work_item: bool = True,
 ) -> dict[str, Any]:
     """Approve, advance, complete, or reject/rework (auto-capturing Gherkin Encounter)."""
     init_im_schema(conn)
@@ -856,7 +907,7 @@ def act_on_ticket(
     rework_count = int(row["rework_count"] or 0)
     captured_encounter = None
 
-    if action == "approve_complete":
+    if action in ("approve_complete", "complete"):
         status = "completed"
         comments.append({"id": "c_" + secrets.token_hex(3), "author": actor, "kind": "approve", "text": note or "确认通过并结单", "at": ts})
     elif action == "start_progress":
@@ -892,6 +943,49 @@ def act_on_ticket(
         "UPDATE handoff_tickets SET status = ?, rework_count = ?, comments_json = ?, updated_at = ? WHERE id = ?",
         (status, rework_count, json.dumps(comments, ensure_ascii=False), ts, ticket_id),
     )
+    if sync_work_item:
+        from core import org_capabilities, work_items
+
+        linked_run_id = str(row["workflow_run_id"] or "") if "workflow_run_id" in row.keys() else ""
+        wk = work_items.find_by(conn, ticket_id=ticket_id) or (
+            work_items.get_detail(conn, str(row["work_item_id"] or "")) if "work_item_id" in row.keys() and row["work_item_id"] else None
+        )
+        nxt_wk_status = "done" if status == "completed" else "running"
+        if linked_run_id and action in ("approve_complete", "complete"):
+            r_res = org_capabilities.advance_workflow_run(
+                conn,
+                linked_run_id,
+                action="approve",
+                note=note or "确认通过并放行",
+                actor_username=actor,
+                actor_display=actor,
+                sync_work_item=False,
+            )
+            if r_res.get("ok") and r_res.get("run"):
+                rst = r_res["run"]["status"]
+                nxt_wk_status = "done" if rst == "completed" else ("waiting_you" if rst == "waiting_approval" else "running")
+        elif linked_run_id and action == "rework":
+            org_capabilities.advance_workflow_run(
+                conn,
+                linked_run_id,
+                action="reject",
+                note=note or "工单打回返工",
+                actor_username=actor,
+                actor_display=actor,
+                sync_work_item=False,
+            )
+            nxt_wk_status = "running"
+        if wk:
+            ev_msg = note or ("确认通过并放行" if status == "completed" else ("打回修改" if action == "rework" else "开始推进处理"))
+            work_items.set_status(
+                conn,
+                wk["id"],
+                nxt_wk_status,
+                event_text=f"{row['short_code']} {ev_msg}",
+                deliverable_summary=(note or "已确认通过") if nxt_wk_status == "done" else "",
+                actor=actor,
+                commit=False,
+            )
     conn.commit()
     return {
         "ok": True,

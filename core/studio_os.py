@@ -13,9 +13,20 @@ from typing import Any
 
 from core.db import BASE_DIR, now_str
 
-APP_VERSION = "2.10.0"
+APP_VERSION = "3.0.0"
 
 BUILTIN_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v3.0.0",
+        "title": "五项极简工作台架构、统一「📋 工作」中枢与角色解耦",
+        "date": "2026-12-16",
+        "author": "系统内置",
+        "items": [
+            {"tag": "导航", "tone": "blue", "text": "左侧主导航收口为极简 5 项（首页 / 消息 / 工作 / 团队 / 办公室）：「招人 · 开部门」并入团队，「MCP 与本机算力」并入「⚙️ 设置」"},
+            {"tag": "工作", "tone": "green", "text": "上线统一「📋 工作」推进中枢：将对话转跟踪、跨岗交接单、成型工作流运行态与本机算力派活收拢到同一视角（等你拍板 / 推进中 / 已完成），一处批准或打回多端联动"},
+            {"tag": "解耦", "tone": "purple", "text": "核心中枢角色全面按语义角色标识（role_key）调度并支持自定义昵称；开箱仅启用通用「会议闭环」流程，行业部门包与专职流程按需启用、保持通用底座纯净"},
+        ],
+    },
     {
         "version": "v2.10.0",
         "title": "全端统一「BYOA 本机算力 / 云端模型」下拉选择器（首页 + 消息 + 手机 IM）",
@@ -293,17 +304,17 @@ def _pick_wish_specialist(conn: sqlite3.Connection, category: str, text: str) ->
     from core import hr_workforce
 
     low = f"{category} {text}".lower()
-    preferred = "阿设"
+    target_role = "designer"
     if any(k in low for k in ("工作流", "流程", "纪要", "待办", "部门")):
-        preferred = "阿秘"
+        target_role = "secretary"
     elif any(k in low for k in ("员工", "技能", "skill", "招", "经验", "团队")):
-        preferred = "阿招"
+        target_role = "hr"
     elif any(k in low for k in ("模块", "插件", "接口", "数据库", "备份", "设备", "邮箱", "api", "页面跳转")):
-        preferred = "阿台"
+        target_role = "architect"
     elif any(k in low for k in ("界面", "风格", "配色", "排版", "布局", "好看", "菜单", "图标")):
-        preferred = "阿设"
+        target_role = "designer"
 
-    emp = hr_workforce.get_employee(conn, preferred)
+    emp = hr_workforce.get_employee_by_role(conn, target_role, fallback_any=False)
     if emp:
         return emp
     routed = hr_workforce.route_task(conn, text)
@@ -317,22 +328,25 @@ def create_wish(
     content: str,
     username: str = "admin",
 ) -> dict[str, Any]:
+    from core import hr_workforce
+
     init_studio_os_schema(conn)
     clean_text = str(content or "").strip()
     if not clean_text:
         return {"ok": False, "error": "写一句你想改或想加的想法吧"}
     cat = str(category or "功能模块").strip()[:20]
     emp = _pick_wish_specialist(conn, cat, clean_text)
-    alias = emp["alias"] if emp else "阿设"
-    badge = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {emp['memory_count']} 条记忆]" if emp else "[🎨 阿设已收件]"
+    alias = emp["alias"] if emp else "体验设计师"
+    role_key = hr_workforce.role_of(emp) or "designer"
+    badge = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {emp['memory_count']} 条记忆]" if emp else "[🎨 体验设计已收件]"
 
     advice_map = {
-        "阿设": "建议先用一句话说清“想在哪一屏减少点击或突出什么信息”，避免直接堆新弹窗和长表格，改完用 390px 手机端也测一下。",
-        "阿台": "如果这是独立业务能力，建议做成 modules/<新模块>/ 下的可开关模块；我已经把规范落点写进下方 AI 开发提示词，可直接复制发给开发助手。",
-        "阿招": "如果是加新手艺或新岗位，先想好这名同事的“具体产出”和“不能碰的红线”，也可以直接在「团队能力与工作流」里用一句话新增。",
-        "阿秘": "如果是跨岗位协作顺手流程，建议直接在「成型工作流」底部用一句话让我或阿招帮你把步骤串起来。",
+        "designer": "建议先用一句话说清“想在哪一屏减少点击或突出什么信息”，避免直接堆新弹窗和长表格，改完用 390px 手机端也测一下。",
+        "architect": "如果这是独立业务能力，建议做成 modules/<新模块>/ 下的可开关模块；我已经把规范落点写进下方 AI 开发提示词，可直接复制发给开发助手。",
+        "hr": "如果是加新手艺或新岗位，先想好这名同事的“具体产出”和“不能碰的红线”，也可以直接在「团队」里用一句话新增。",
+        "secretary": "如果是跨岗位协作顺手流程，建议直接在「团队 → 成型工作流」底部用一句话让我或人事专员帮你把步骤串起来。",
     }
-    advice = f"{badge}\n收到你的想法：「{clean_text[:80]}」。\n{advice_map.get(alias, advice_map['阿设'])}"
+    advice = f"{badge}\n收到你的想法：「{clean_text[:80]}」。\n{advice_map.get(role_key, advice_map['designer'])}"
     ai_prompt = build_diy_ai_prompt(cat, clean_text, alias)
 
     wid = "wish_" + secrets.token_hex(5)

@@ -14,6 +14,11 @@
     officeTree: [],
     workflows: [],
     workflowRuns: [],
+    workFilter: 'waiting_you',
+    workItems: [],
+    workCounts: { waiting_you: 0, running: 0, done: 0, archived: 0, active: 0 },
+    lastHomeAsk: null,
+    activeRoomMessages: [],
     wflSelectedId: '',
     wflSelectedStepIdx: 0,
     wflDrawerOpen: false,
@@ -31,8 +36,8 @@
     capEmpId: '',
     capData: null,
     _recEmpId: '',
-    appVersion: 'v2.10.0',
-    latestVersion: 'v2.10.0',
+    appVersion: 'v3.0.0',
+    latestVersion: 'v3.0.0',
     llmConfig: null,
     llmBalances: null,
     byoaOverview: null,
@@ -316,21 +321,9 @@
       refreshOfficeSnapshot();
     });
 
-    // Workforce sub seg (Capabilities / Formed Workflows / Quick Recruit)
+    // Workforce sub seg (Capabilities / Workflows / Market / Reviews / Quick Recruit)
     document.querySelectorAll('#wfSubSeg .seg-btn').forEach((b) => {
-      b.addEventListener('click', () => {
-        document.querySelectorAll('#wfSubSeg .seg-btn').forEach((x) => x.classList.remove('active'));
-        b.classList.add('active');
-        const sub = b.dataset.sub;
-        document.getElementById('wfCapabilitiesPane').classList.toggle('hidden', sub !== 'capabilities');
-        document.getElementById('wfWorkflowsPane').classList.toggle('hidden', sub !== 'workflows');
-        const revPane = document.getElementById('wfReviewsPane');
-        if (revPane) revPane.classList.toggle('hidden', sub !== 'reviews');
-        document.getElementById('wfRecruitPane').classList.toggle('hidden', sub !== 'recruit');
-        if (sub === 'capabilities') renderCapabilitiesHub();
-        if (sub === 'workflows') renderWorkflowsView();
-        if (sub === 'reviews') renderReviewsHub();
-      });
+      b.addEventListener('click', () => setWorkforceSub(b.dataset.sub));
     });
 
     document.getElementById('chatRecruitForm').addEventListener('submit', submitChatRecruitPreview);
@@ -388,7 +381,8 @@
       state.officeTree = boot.office_tree || [];
       state.workflows = boot.workflows || [];
       state.workflowRuns = boot.workflow_runs || [];
-      state.appVersion = boot.app_version || 'v2.10.0';
+      state.workCounts = boot.work_counts || state.workCounts || { waiting_you: 0, running: 0, done: 0, archived: 0 };
+      state.appVersion = boot.app_version || 'v3.0.0';
       state.latestVersion = boot.latest_version || state.appVersion;
       if (boot.chat_engines) state.chatEngines = boot.chat_engines;
       state.publicDefaultPwdRisk = !!boot.public_default_pwd_risk;
@@ -405,7 +399,8 @@
       document.title = `${sname} · AgentOffice Core`;
       document.getElementById('navEmpCntBadge').textContent = String(state.employees.length);
       const wfB = document.getElementById('navWfBadge');
-      if (wfB) wfB.textContent = `${state.workflows.length}流程`;
+      const enWfCnt = (state.workflows || []).filter((w) => w.enabled !== false).length;
+      if (wfB) wfB.textContent = `${enWfCnt}流程`;
       const verTag = document.getElementById('verSideTag');
       if (verTag) verTag.textContent = state.latestVersion;
       const verSub = document.getElementById('sideVersionSub');
@@ -424,6 +419,10 @@
       if (state.currentTab === 'workforce') {
         renderCapabilitiesHub();
         renderWorkflowsView();
+        const mktPane = document.getElementById('wfMarketPane');
+        if (mktPane && !mktPane.classList.contains('hidden')) renderPluginMarket();
+      } else if (state.currentTab === 'work') {
+        renderWorkCenter();
       }
     }
     if (pluginsRes.ok) {
@@ -431,8 +430,8 @@
     }
     renderPluginNav();
     renderHomeWidgets();
+    updateWorkBadges();
     renderAllEnginePickers();
-    if (state.currentTab === 'plugins') renderPluginMarket();
 
     if (llmRes.ok) {
       state.llmConfig = llmRes;
@@ -520,7 +519,242 @@
     if (badge) badge.textContent = tree.length ? `${tree.length}间已开` : '招人·配室';
   }
 
+  function setWorkforceSub(sub) {
+    const targetSub = sub || 'capabilities';
+    document.querySelectorAll('#wfSubSeg .seg-btn').forEach((x) => {
+      x.classList.toggle('active', x.dataset.sub === targetSub);
+    });
+    const capPane = document.getElementById('wfCapabilitiesPane');
+    const wflPane = document.getElementById('wfWorkflowsPane');
+    const mktPane = document.getElementById('wfMarketPane');
+    const revPane = document.getElementById('wfReviewsPane');
+    const recPane = document.getElementById('wfRecruitPane');
+    if (capPane) capPane.classList.toggle('hidden', targetSub !== 'capabilities');
+    if (wflPane) wflPane.classList.toggle('hidden', targetSub !== 'workflows');
+    if (mktPane) mktPane.classList.toggle('hidden', targetSub !== 'market');
+    if (revPane) revPane.classList.toggle('hidden', targetSub !== 'reviews');
+    if (recPane) recPane.classList.toggle('hidden', targetSub !== 'recruit');
+    if (targetSub === 'capabilities') renderCapabilitiesHub();
+    else if (targetSub === 'workflows') renderWorkflowsView();
+    else if (targetSub === 'market') renderPluginMarket();
+    else if (targetSub === 'reviews') renderReviewsHub();
+  }
+
+  function updateWorkBadges() {
+    const c = state.workCounts || { waiting_you: 0, running: 0, done: 0, archived: 0 };
+    const wb = document.getElementById('navWorkBadge');
+    if (wb) {
+      const waitN = Number(c.waiting_you || 0);
+      wb.textContent = String(waitN);
+      wb.classList.toggle('hidden', waitN <= 0);
+    }
+    const strip = document.getElementById('homeWorkStrip');
+    if (strip) {
+      const wN = Number(c.waiting_you || 0);
+      const rN = Number(c.running || 0);
+      const dN = Number(c.done || 0);
+      strip.innerHTML = `
+        <button type="button" class="home-work-chip ${wN > 0 ? 'is-warn' : ''}" onclick="AOC.openWorkCenter('waiting_you')">
+          <span>🟠 等你拍板</span><strong class="num">${wN}</strong>
+        </button>
+        <button type="button" class="home-work-chip" onclick="AOC.openWorkCenter('running')">
+          <span>⚡ 推进中</span><strong class="num">${rN}</strong>
+        </button>
+        <button type="button" class="home-work-chip" onclick="AOC.openWorkCenter('done')">
+          <span>✅ 已完成</span><strong class="num">${dN}</strong>
+        </button>
+      `;
+    }
+  }
+
+  async function openWorkCenter(filter = '') {
+    if (filter) state.workFilter = filter;
+    await switchTab('work');
+  }
+
+  async function setWorkFilter(filter) {
+    state.workFilter = filter || 'waiting_you';
+    await renderWorkCenter();
+  }
+
+  async function renderWorkCenter() {
+    const root = document.getElementById('workCenterRoot');
+    if (!root) return;
+    const f = state.workFilter || 'waiting_you';
+    const res = await api(`/api/work-items?status=${encodeURIComponent(f)}`);
+    if (!res || !res.ok) {
+      root.innerHTML = '<div class="bento-card muted">暂时无法加载工作中心</div>';
+      return;
+    }
+    state.workItems = res.items || [];
+    state.workCounts = res.counts || state.workCounts;
+    updateWorkBadges();
+    const c = state.workCounts || { waiting_you: 0, running: 0, done: 0, archived: 0 };
+
+    const filters = [
+      { id: 'waiting_you', label: `🟠 等你拍板 (${c.waiting_you || 0})` },
+      { id: 'running', label: `⚡ 推进中 (${c.running || 0})` },
+      { id: 'done', label: `✅ 已完成 (${c.done || 0})` },
+      { id: 'archived', label: `📦 已归档 (${c.archived || 0})` },
+    ];
+
+    const cardsHtml = state.workItems.length
+      ? `<div class="work-cards-grid">${state.workItems.map((it) => {
+          const lastEv = (it.events && it.events.length) ? it.events[it.events.length - 1] : null;
+          let btns = '';
+          if (it.status === 'waiting_you') {
+            btns = `
+              <button type="button" class="btn btn-sm btn-primary" onclick="AOC.actOnWorkItem('${esc(it.id)}','approve',false)">✅ 批准</button>
+              <button type="button" class="btn btn-sm btn-danger" onclick="AOC.actOnWorkItem('${esc(it.id)}','reject',true)">↩ 打回</button>
+            `;
+          } else if (it.status === 'running') {
+            btns = `
+              <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.actOnWorkItem('${esc(it.id)}','advance',false)">▶ 推进</button>
+              <button type="button" class="btn btn-sm btn-primary" onclick="AOC.actOnWorkItem('${esc(it.id)}','complete',false)">✅ 完成</button>
+            `;
+          } else if (it.status === 'done') {
+            btns = `<button type="button" class="btn btn-sm btn-tonal" onclick="AOC.actOnWorkItem('${esc(it.id)}','archive',false)">📦 归档</button>`;
+          } else if (it.status === 'archived') {
+            btns = `<button type="button" class="btn btn-sm btn-tonal" onclick="AOC.actOnWorkItem('${esc(it.id)}','reopen',false)">🔄 重新打开</button>`;
+          }
+          return `
+            <div class="work-card ${it.status === 'waiting_you' ? 'is-waiting' : ''}" data-wk-id="${esc(it.id)}">
+              <div class="work-card-head">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <span class="badge-soft num">${esc(it.code)}</span>
+                  <span class="badge-soft">${esc(it.source_label)}</span>
+                  <span class="badge-soft ${it.status === 'waiting_you' ? 'badge-amber' : (it.status === 'done' ? 'badge-green' : 'badge-blue')}">${esc(it.status_label)}</span>
+                </div>
+                ${it.owner_alias ? `<span class="badge-soft">👤 ${esc(it.owner_alias)}</span>` : ''}
+              </div>
+              <div>
+                <strong style="font-size:15px;line-height:1.4;display:block;">${esc(it.title)}</strong>
+                ${it.brief ? `<div class="muted" style="font-size:12.5px;margin-top:4px;line-height:1.5;">${esc(it.brief.slice(0, 140))}</div>` : ''}
+              </div>
+              <div class="work-last-ev">
+                ${lastEv ? `${esc(lastEv.actor || '')}：${esc(lastEv.text || '')}` : '刚创建'}
+                <span class="muted" style="margin-left:6px;font-size:11px;">· ${esc(it.updated_at)}</span>
+              </div>
+              <div class="work-card-actions">${btns}</div>
+            </div>
+          `;
+        }).join('')}</div>`
+      : '<div class="bento-card empty" style="padding:36px 20px;">当前分类下暂无工作项，可以直接在上方用一句话新建，或从首页/聊天室一键转入跟踪。</div>';
+
+    root.innerHTML = `
+      <div class="work-shell">
+        <div class="bento-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+            <div>
+              <h2 style="margin:0;font-size:17px;">📋 统一工作中心</h2>
+              <div class="muted" style="font-size:12.5px;margin-top:2px;">把对话转跟踪、跨岗交接单、成型工作流运行态和本机算力派活收拢到一屏处理。</div>
+            </div>
+          </div>
+          <form id="workQuickForm" class="work-quick-form">
+            <input id="workQuickTitle" class="inp" style="flex:1;min-width:220px;" placeholder="一句话新建要跟进的事，例如：本周五前确认客户最终报价" required />
+            <button type="submit" class="btn btn-primary">+ 新建跟进</button>
+          </form>
+        </div>
+
+        <div class="seg-group" style="align-self:flex-start;max-width:100%;flex-wrap:wrap;">
+          ${filters.map((flt) => `
+            <button type="button" class="seg-btn ${f === flt.id ? 'active' : ''}" onclick="AOC.setWorkFilter('${esc(flt.id)}')">${esc(flt.label)}</button>
+          `).join('')}
+        </div>
+
+        ${cardsHtml}
+      </div>
+    `;
+
+    const qf = document.getElementById('workQuickForm');
+    if (qf) qf.addEventListener('submit', submitQuickWork);
+  }
+
+  async function submitQuickWork(e) {
+    e.preventDefault();
+    const inp = document.getElementById('workQuickTitle');
+    const title = (inp ? inp.value : '').trim();
+    if (!title) return;
+    const res = await api('/api/work-items', { method: 'POST', body: { title, source: 'manual', status: 'running' } });
+    if (!res.ok) return toast(res.error || '新建失败');
+    if (inp) inp.value = '';
+    state.workCounts = res.counts || state.workCounts;
+    state.workFilter = 'running';
+    toast('已加入工作中心推进中');
+    await renderWorkCenter();
+    updateWorkBadges();
+  }
+
+  async function actOnWorkItem(id, action, needNote = false) {
+    let note = '';
+    if (needNote) {
+      const entered = window.prompt('写一句打回修改意见（可选）：', '');
+      if (entered === null) return;
+      note = entered.trim();
+    }
+    const res = await api(`/api/work-items/${encodeURIComponent(id)}/action`, {
+      method: 'POST',
+      body: { action, note },
+    });
+    if (!res.ok) return toast(res.error || '操作失败');
+    state.workCounts = res.counts || state.workCounts;
+    toast(res.captured_encounter ? '已打回并自动沉淀为经验' : '状态已更新');
+    await renderWorkCenter();
+    await loadAllMeta();
+  }
+
+  async function trackHomeReplyAsWork() {
+    if (!state.lastHomeAsk) return;
+    const d = state.lastHomeAsk;
+    const res = await api('/api/work-items', {
+      method: 'POST',
+      body: {
+        title: d.title.slice(0, 50),
+        brief: d.brief.slice(0, 400),
+        source: 'chat',
+        status: 'running',
+        owner_agent_id: d.owner_agent_id || '',
+        owner_alias: d.owner_alias || '',
+        room_id: d.room_id || 'grp:all-team',
+      },
+    });
+    if (!res.ok) return toast(res.error || '转跟踪失败');
+    state.workCounts = res.counts || state.workCounts;
+    updateWorkBadges();
+    toast('已加入「📋 工作」推进跟踪');
+  }
+
+  async function trackMsgAsWork(idx) {
+    const m = (state.activeRoomMessages || [])[idx];
+    if (!m) return;
+    const cleanBody = String(m.content || '').replace(/^\[[^\]]+\]\s*/, '').trim();
+    const title = cleanBody.split(/\r?\n/)[0].slice(0, 46) || '聊天转跟踪事项';
+    const isAgent = m.sender_type === 'agent';
+    const ownerAlias = isAgent ? String(m.sender_name || '').split(' · ')[0].trim() : '';
+    const res = await api('/api/work-items', {
+      method: 'POST',
+      body: {
+        title,
+        brief: cleanBody.slice(0, 400),
+        source: 'chat',
+        status: 'running',
+        owner_agent_id: isAgent ? (m.sender_id || '') : '',
+        owner_alias: ownerAlias,
+        room_id: state.activeRoomId || 'grp:all-team',
+      },
+    });
+    if (!res.ok) return toast(res.error || '转跟踪失败');
+    state.workCounts = res.counts || state.workCounts;
+    updateWorkBadges();
+    toast('已转为「📋 工作」跟踪事项');
+  }
+
   async function switchTab(tab, pluginId = '') {
+    let pendingWfSub = '';
+    if (tab === 'plugins') {
+      tab = 'workforce';
+      pendingWfSub = 'market';
+    }
     state.currentTab = pluginId ? `plugin:${pluginId}` : tab;
     document.querySelectorAll('.sidebar .nav-btn').forEach((b) => {
       const match = pluginId ? b.dataset.plugin === pluginId : b.dataset.tab === tab;
@@ -531,13 +765,14 @@
     if (pane) pane.classList.remove('hidden');
 
     const titleMap = {
-      home: '✦ 首页 · 对话中枢',
-      chatroom: '💬 消息与跨岗交接',
-      office: '🏢 赛博办公室',
-      workforce: '🧬 团队能力与工作流',
-      plugins: '🏬 部门与人才市场',
-      byoa: '🔌 MCP 与本机算力 (BYOA)',
-      settings: '⚙️ 系统与 AI 设置',
+      home: '✦ 首页',
+      chatroom: '💬 消息',
+      work: '📋 工作',
+      workforce: '🧬 团队',
+      office: '🏢 办公室',
+      plugins: '🏬 招人 · 开部门',
+      byoa: '🔌 MCP 与本机算力',
+      settings: '⚙️ 设置',
     };
     const pObj = state.plugins.find((x) => x.id === pluginId);
     document.getElementById('topTabTitle').textContent = pObj ? `${pObj.icon} ${pObj.name}` : (titleMap[tab] || '工作台');
@@ -545,17 +780,22 @@
     if (tab === 'home') {
       updateHeroTimeGreeting();
       startHomeSloganTyping(false);
+      updateWorkBadges();
     } else if (tab === 'chatroom') {
       await loadRooms();
       await loadTickets();
+    } else if (tab === 'work') {
+      await renderWorkCenter();
     } else if (tab === 'office') {
       await refreshOfficeSnapshot();
       ensureOfficeStage();
     } else if (tab === 'workforce') {
-      await renderCapabilitiesHub();
-      renderWorkflowsView();
-    } else if (tab === 'plugins') {
-      renderPluginMarket();
+      if (pendingWfSub) {
+        setWorkforceSub(pendingWfSub);
+      } else {
+        await renderCapabilitiesHub();
+        renderWorkflowsView();
+      }
     } else if (tab === 'settings') {
       populateSysSettings();
       loadClientMcpConfig();
@@ -975,7 +1215,8 @@
         if (r.ok) {
           root.querySelector('#pmQuickInp').value = '';
           const rec = (r.action_receipts && r.action_receipts[0]) || null;
-          toast(rec ? rec.title : `已由「${(r.target_employee && r.target_employee.alias) || '阿秘'}」办理`);
+          const secEmp = state.employees.find((em) => em.role_key === 'secretary') || state.employees[0];
+          toast(rec ? rec.title : `已由「${(r.target_employee && r.target_employee.alias) || (secEmp && secEmp.alias) || '总控秘书'}」办理`);
           await loadAllMeta();
           const rBox = document.getElementById('pmQuickReply');
           if (rBox) {
@@ -1221,7 +1462,8 @@
       box.textContent = res.error || '发送失败';
       return;
     }
-    const targetEmp = res.target_employee || state.employees[0] || { id: '', alias: '阿秘', badge_icon: '📋', title: '运营秘书' };
+    const secEmp = state.employees.find((e) => e.role_key === 'secretary') || state.employees[0] || { id: '', alias: '总控秘书', badge_icon: '📋', title: '运营秘书' };
+    const targetEmp = res.target_employee || secEmp;
     inp.value = '';
     inp.style.height = '48px';
     if (res.action_receipts && res.action_receipts.length) {
@@ -1236,6 +1478,15 @@
       jumpBtn.onclick = () => openDmWith(targetEmp.id);
     }
     const reply = repObj ? repObj.content : '已收到';
+    state.lastHomeAsk = {
+      title: text,
+      brief: reply,
+      owner_agent_id: targetEmp.id || '',
+      owner_alias: targetEmp.alias || '',
+      room_id: targetEmp.id ? `dm:admin:${targetEmp.id}` : 'grp:all-team',
+    };
+    const trackBtn = document.getElementById('homeTrackWorkBtn');
+    if (trackBtn) trackBtn.classList.remove('hidden');
     const parsedHome = parseAgentBubbleDisplay(reply, repObj && repObj.meta);
     box.innerHTML = `${parsedHome.fallbackReason ? `<div class="msg-fb-note">☁️ ${esc(parsedHome.fallbackReason)}</div>` : ''}${renderChatMarkdown(parsedHome.cleanText || reply)}`;
     box.classList.add('md-prose');
@@ -1480,7 +1731,9 @@
       : '1v1 私聊窗口 · 平时说“记住 / 下次注意”，员工会自动记住这条规矩';
     const actEl = document.getElementById('deskRoomActions');
     if (actEl) {
-      if (room && room.title && room.title.includes('阿招')) {
+      const hrEmp = state.employees.find((e) => e.role_key === 'hr');
+      const isHrRoom = !!(room && ((hrEmp && (room.id.includes(hrEmp.id) || (room.title && room.title.includes(hrEmp.alias)))) || (room.title && room.title.includes('人事'))));
+      if (isHrRoom) {
         actEl.innerHTML = `
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.switchTab('workforce')">✨ 一句话招新员工</button>
@@ -1504,9 +1757,10 @@
 
     const res = await api(`/api/im/messages?room_id=${encodeURIComponent(state.activeRoomId)}`);
     if (!res.ok) return;
+    state.activeRoomMessages = res.messages || [];
     const scroll = document.getElementById('deskMsgsScroll');
     const nearBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120;
-    scroll.innerHTML = (res.messages || []).map((m) => {
+    scroll.innerHTML = state.activeRoomMessages.map((m, idx) => {
       const cls = m.sender_type === 'human' ? 'is-human' : (m.sender_type === 'system' ? 'is-system' : 'is-agent');
       if (cls === 'is-system') return `<div class="msg-row is-system">${esc(m.content)}</div>`;
       const receipts = (m.meta && m.meta.action_receipts) || [];
@@ -1536,6 +1790,7 @@
             ${badgeNote ? `<span class="badge-soft badge-green" style="font-size:10.5px;padding:1px 6px;">${esc(badgeNote)}</span>` : ''}
             <span>${esc(m.created_at)}</span>
             ${m.sender_type === 'agent' ? `<button type="button" class="btn btn-sm btn-ghost" style="height:22px;padding:0 6px;font-size:11px;" onclick="AOC.saveMsgRule('${esc(m.sender_id)}', '${esc(m.sender_name)}')">📌 记住这条做法</button>` : ''}
+            <button type="button" class="btn btn-sm btn-ghost" style="height:22px;padding:0 6px;font-size:11px;" onclick="AOC.trackMsgAsWork(${idx})">📌 转为工作</button>
           </div>
           <div class="msg-bubble md-prose">${fbHtml}${bodyHtml}</div>
           ${receipts.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">${renderReceiptPillsHtml(receipts)}</div>` : ''}
@@ -1930,6 +2185,25 @@
     if (btn) btn.click();
   }
 
+  async function saveEmpAlias(agentId) {
+    const inp = document.getElementById('capAliasInp');
+    const errEl = document.getElementById('capAliasErr');
+    const alias = (inp ? inp.value : '').trim();
+    if (errEl) errEl.textContent = '';
+    const res = await api(`/api/employees/${encodeURIComponent(agentId)}`, {
+      method: 'PUT',
+      body: { alias },
+    });
+    if (!res || !res.ok) {
+      const msg = (res && res.error) || '修改昵称失败';
+      if (errEl) errEl.textContent = msg;
+      return toast(msg);
+    }
+    toast(`已更新昵称为「${res.employee.alias}」`);
+    await loadAllMeta();
+    await renderCapabilitiesHub();
+  }
+
   async function renderCapabilitiesHub() {
     const root = document.getElementById('capHubRoot');
     if (!root) return;
@@ -1977,12 +2251,18 @@
                   <span class="badge-soft num">${skills.filter((s) => s.enabled).length} 项技能 · ${mems.length} 条经验</span>
                 </div>
                 <h2 style="margin:4px 0 2px;font-size:19px;">${esc(emp.badge_icon)} ${esc(emp.alias)}（${esc(emp.real_name)}）· ${esc(emp.title)}</h2>
-                <p class="muted" style="margin:4px 0 0;font-size:13px;">${esc(emp.duties)}</p>
+                <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">
+                  <span class="muted" style="font-size:12px;">昵称：</span>
+                  <input id="capAliasInp" class="inp" style="height:28px;width:130px;padding:0 8px;font-size:12.5px;" value="${esc(emp.alias)}" maxlength="12" />
+                  <button type="button" class="btn btn-sm btn-tonal" style="height:28px;" onclick="AOC.saveEmpAlias('${esc(emp.id)}')">保存昵称</button>
+                  <span id="capAliasErr" class="muted" style="font-size:12px;color:var(--red);"></span>
+                </div>
+                <p class="muted" style="margin:6px 0 0;font-size:13px;">${esc(emp.duties)}</p>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openDmWith('${esc(emp.id)}')">💬 找他聊</button>
                 <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.exportTemplate('${esc(emp.id)}')">📤 分享员工卡</button>
-                ${['阿秘', '阿招'].includes(emp.alias) ? '' : `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.archiveEmp('${esc(emp.id)}','${esc(emp.alias)}')">停用</button>`}
+                ${['secretary', 'hr'].includes(emp.role_key) ? '' : `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.archiveEmp('${esc(emp.id)}','${esc(emp.alias)}')">停用</button>`}
               </div>
             </div>
             <div style="margin-top:10px;padding:8px 12px;border-radius:10px;background:rgba(217,48,37,0.06);color:var(--red);font-size:12px;">
@@ -2644,10 +2924,59 @@
     await loadAllMeta();
   }
 
+  async function toggleWorkflowEnabled(wfId, enabled) {
+    const res = await api(`/api/workflows/${encodeURIComponent(wfId)}/toggle`, {
+      method: 'POST',
+      body: { enabled: !!enabled },
+    });
+    if (!res || !res.ok) return toast((res && res.error) || '切换工作流状态失败');
+    toast(enabled ? '已启用该工作流' : '已收进模板库');
+    if (enabled) state.wflSelectedId = wfId;
+    await loadAllMeta();
+    closeModal();
+    renderWorkflowsView();
+  }
+
+  function openWorkflowTemplateModal() {
+    const allWfs = state.workflows || [];
+    const disabledWfs = allWfs.filter((w) => w.enabled === false);
+    const enabledWfs = allWfs.filter((w) => w.enabled !== false);
+    openModal(`
+      <h3 style="margin:0 0 6px;">📦 工作流模板库</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">新开箱默认只启用通用「会议闭环」，各行业专职流程在此按需一键启用。</p>
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;">
+        ${disabledWfs.length ? disabledWfs.map((w) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);">
+            <div style="min-width:0;">
+              <strong style="font-size:13.5px;">${esc(w.icon || '🔀')} ${esc(w.name)}</strong>
+              <div class="muted" style="font-size:12px;margin-top:2px;">${esc(w.summary)}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" style="flex-shrink:0;" onclick="AOC.toggleWorkflowEnabled('${esc(w.id)}', true)">启用</button>
+          </div>
+        `).join('') : '<div class="muted" style="font-size:12.5px;padding:8px 0;">全部模板都已启用啦。</div>'}
+      </div>
+      ${enabledWfs.length > 1 ? `
+        <details style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+          <summary class="muted" style="cursor:pointer;font-size:12px;">管理已启用流程 (${enabledWfs.length})</summary>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+            ${enabledWfs.map((w) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px;">
+                <span>${esc(w.icon || '🔀')} ${esc(w.name)}</span>
+                <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.toggleWorkflowEnabled('${esc(w.id)}', false)">暂时收起</button>
+              </div>
+            `).join('')}
+          </div>
+        </details>
+      ` : ''}
+    `);
+  }
+
   function renderWorkflowsView() {
     const root = document.getElementById('workflowsRoot');
     if (!root) return;
-    const wfs = state.workflows || [];
+    const allWfs = state.workflows || [];
+    const wfs = allWfs.filter((w) => w.enabled !== false);
+    const disabledWfs = allWfs.filter((w) => w.enabled === false);
     if (!state.wflSelectedId || !wfs.some((w) => w.id === state.wflSelectedId)) {
       state.wflSelectedId = wfs[0] ? wfs[0].id : '';
       state.wflSelectedStepIdx = 0;
@@ -2665,6 +2994,7 @@
             <span class="muted num" style="font-size:11px;">V${w.version || 1}</span>
           </button>
         `).join('')}
+        <button type="button" class="wfl-pill wfl-tpl-pill" onclick="AOC.openWorkflowTemplateModal()">📦 模板库 (${disabledWfs.length})</button>
       </div>
     `;
 
@@ -3170,12 +3500,11 @@
 
   function _getDefaultNavPrefs() {
     return [
-      { id: 'home', label: '首页 · 对话中枢', icon: '✦', visible: true, locked: true },
-      { id: 'chatroom', label: '消息与交接', icon: '💬', visible: true, locked: false },
-      { id: 'office', label: '赛博办公室', icon: '🏢', visible: true, locked: false },
-      { id: 'workforce', label: '团队能力与工作流', icon: '🧬', visible: true, locked: false },
-      { id: 'plugins', label: '部门市场', icon: '🏬', visible: true, locked: false },
-      { id: 'byoa', label: 'MCP 与本机算力', icon: '🔌', visible: true, locked: false },
+      { id: 'home', label: '首页', icon: '✦', visible: true, locked: true },
+      { id: 'chatroom', label: '消息', icon: '💬', visible: true, locked: false },
+      { id: 'work', label: '工作', icon: '📋', visible: true, locked: false },
+      { id: 'workforce', label: '团队', icon: '🧬', visible: true, locked: false },
+      { id: 'office', label: '办公室', icon: '🏢', visible: true, locked: false },
     ];
   }
 
@@ -3320,8 +3649,8 @@
 
   async function jumpToAzhaoConsult(prefillText) {
     const q = prefillText || (document.getElementById('pmQuickInp') ? document.getElementById('pmQuickInp').value.trim() : '');
-    const azhao = state.employees.find((e) => e.alias === '阿招');
-    if (!azhao) return toast('未找到人力总监阿招，请刷新重试');
+    const azhao = state.employees.find((e) => e.role_key === 'hr') || state.employees.find((e) => e.alias === '阿招');
+    if (!azhao) return toast('未找到组织人事负责同事，请刷新重试');
     if (q) localStorage.setItem('aoc.draft.' + `dm:admin:${azhao.id}`, q);
     await openDmWith(azhao.id);
     const inp = document.getElementById('deskMsgInput');
@@ -4301,6 +4630,9 @@
 
     const headerHtml = `
       <div class="bento-card" style="margin-bottom:14px;">
+        <div style="margin-bottom:10px;">
+          <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.switchTab('settings')">← 返回设置</button>
+        </div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
           <div>
             <h2 style="margin:0;font-size:17px;">🔌 MCP 授权与本机算力协同中心 (BYOA)</h2>
@@ -5530,6 +5862,15 @@
     forkOfficialPlugin,
     setByoaSub,
     renderByoaHub,
+    setWorkforceSub,
+    openWorkCenter,
+    setWorkFilter,
+    actOnWorkItem,
+    trackHomeReplyAsWork,
+    trackMsgAsWork,
+    openWorkflowTemplateModal,
+    toggleWorkflowEnabled,
+    saveEmpAlias,
     copyByoaAiPrompt,
     openBindByoaModal,
     toggleEnginePicker,

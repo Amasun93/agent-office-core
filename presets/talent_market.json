@@ -1,6 +1,7 @@
 [
   {
     "template_key": "core_ami",
+    "role_key": "secretary",
     "boot_core": true,
     "category": "核心班底",
     "alias": "阿秘",
@@ -44,6 +45,7 @@
   },
   {
     "template_key": "core_azhao",
+    "role_key": "hr",
     "boot_core": true,
     "category": "核心班底",
     "alias": "阿招",
@@ -87,6 +89,7 @@
   },
   {
     "template_key": "core_atai",
+    "role_key": "architect",
     "boot_core": true,
     "category": "核心班底",
     "alias": "阿台",
@@ -130,6 +133,7 @@
   },
   {
     "template_key": "core_ashe",
+    "role_key": "designer",
     "boot_core": true,
     "category": "核心班底",
     "alias": "阿设",

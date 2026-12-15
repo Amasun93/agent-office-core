@@ -1502,3 +1502,101 @@ body.side-collapsed .sidebar .nav-btn {
     max-width: 175px;
   }
 }
+
+/* ==================== v3.0.0 Work Center & Home Strip ==================== */
+.home-work-strip {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.home-work-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.14s var(--ease-out), border-color 0.14s var(--ease-out), background-color 0.14s var(--ease-out);
+}
+.home-work-chip:hover {
+  border-color: rgba(0, 113, 227, 0.35);
+  background: #ffffff;
+  color: var(--text-1);
+}
+.home-work-chip.is-warn {
+  background: rgba(217, 119, 6, 0.08);
+  border-color: rgba(217, 119, 6, 0.25);
+  color: #b45309;
+}
+.work-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.work-quick-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.work-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+.work-card {
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+}
+.work-card.is-waiting {
+  border-color: rgba(217, 119, 6, 0.32);
+}
+.work-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.work-card-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 4px;
+}
+.work-last-ev {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--text-2);
+  word-break: break-word;
+}
+.wfl-tpl-pill {
+  border-style: dashed !important;
+  color: var(--text-2) !important;
+}
+@media (max-width: 640px) {
+  .work-cards-grid {
+    grid-template-columns: 1fr;
+  }
+  .home-work-strip {
+    justify-content: flex-start;
+  }
+}

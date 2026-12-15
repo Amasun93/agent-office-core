@@ -36,6 +36,7 @@ from core import (
     llm_balances,
     llm_gateway,
     mcp_hub,
+    work_items,
     org_capabilities,
     shared_inbox,
     studio_os,
@@ -100,6 +101,7 @@ def bootstrap_system() -> None:
             im_collab.init_im_schema(conn)
             cyber_office.init_office_schema(conn)
             studio_os.init_studio_os_schema(conn)
+            work_items.init_work_items_schema(conn)
             hr_workforce.bootstrap_core_employees(conn)
             org_capabilities.bootstrap_capabilities(conn)
         finally:
@@ -365,6 +367,22 @@ def _build_builtin_mcp_tools() -> list[dict[str, Any]]:
     def _t_get_ai_provider_balances(args: dict[str, Any]) -> dict[str, Any]:
         return llm_balances.get_llm_balances(force_refresh=bool(args.get("refresh", False)))
 
+    def _t_list_work_items(args: dict[str, Any]) -> dict[str, Any]:
+        a = args or {}
+        with db.DB_LOCK:
+            conn = db.get_db()
+            try:
+                items = work_items.list_work_items(
+                    conn,
+                    status=str(a.get("status") or "").strip(),
+                    q=str(a.get("q") or "").strip(),
+                    source=str(a.get("source") or "").strip(),
+                    limit=int(a.get("limit") or 50),
+                )
+                return {"ok": True, "items": items, "counts": work_items.get_counts(conn)}
+            finally:
+                conn.close()
+
     return [
         {
             "name": "list_digital_employees",
@@ -533,6 +551,20 @@ def _build_builtin_mcp_tools() -> list[dict[str, Any]]:
                 },
             },
             "handler": _t_get_ai_provider_balances,
+        },
+        {
+            "name": "list_work_items",
+            "description": "列出工作台统一工作项推进中枢的任务列表与待拍板/推进中计数",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "description": "waiting_you / running / done / archived / active"},
+                    "source": {"type": "string", "description": "chat / ticket / workflow / byoa / manual"},
+                    "q": {"type": "string", "description": "按标题、负责人或编号筛选"},
+                    "limit": {"type": "integer"},
+                },
+            },
+            "handler": _t_list_work_items,
         },
     ]
 
@@ -827,6 +859,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     changelog_info = studio_os.list_changelog(conn, limit=5)
                     cached_upg = upgrade_manager.get_cached_check(conn)
                     chat_engines = byoa_dispatch.build_chat_engine_catalog(conn)
+                    work_counts = work_items.get_counts(conn)
                 finally:
                     conn.close()
             step_profile = bool(not user.get("must_change_pwd") or settings.get("studio_name", "我的数字工作室") != "我的数字工作室")
@@ -859,6 +892,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     "pending_approvals": pending_approvals,
                     "onboarding_progress": onboarding_progress,
                     "chat_engines": chat_engines,
+                    "work_counts": work_counts,
                     "public_default_pwd_risk": bool(user.get("must_change_pwd") and not self._is_loopback_request()),
                 },
             )
@@ -898,6 +932,37 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                             "workflow_runs": org_capabilities.list_workflow_runs(conn, limit=30),
                         },
                     )
+                finally:
+                    conn.close()
+
+        if path == "/api/work-items":
+            st = (query.get("status") or [""])[0].strip()
+            q_txt = (query.get("q") or [""])[0].strip()
+            src = (query.get("source") or [""])[0].strip()
+            lim = int((query.get("limit") or ["80"])[0] or 80)
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "items": work_items.list_work_items(conn, status=st, q=q_txt, source=src, limit=lim),
+                            "counts": work_items.get_counts(conn),
+                        },
+                    )
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/work-items/"):
+            wk_id = unquote(path.split("/")[3] if len(path.split("/")) > 3 else "").strip()
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    item = work_items.get_detail(conn, wk_id)
+                    if not item:
+                        return self._send_json(404, {"ok": False, "error": "工作项不存在"})
+                    return self._send_json(200, {"ok": True, "work_item": item})
                 finally:
                     conn.close()
 
@@ -1708,6 +1773,64 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             )
             return self._send_json(200 if res.get("ok") else 400, res)
 
+        if path.startswith("/api/workflows/") and path.endswith("/toggle"):
+            wid = path.split("/")[3]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = org_capabilities.set_workflow_enabled(conn, wid, bool(body.get("enabled", True)))
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/work-items":
+            title = str(body.get("title") or "").strip()
+            brief = str(body.get("brief") or "").strip()
+            if not title and brief:
+                title = brief[:50]
+            if not title:
+                return self._send_json(400, {"ok": False, "error": "写一句要跟进的事情标题吧"})
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    owner_id = str(body.get("owner_agent_id") or "").strip()
+                    owner_alias = str(body.get("owner_alias") or "").strip()
+                    if not owner_id and owner_alias:
+                        emp = hr_workforce.get_employee(conn, owner_alias)
+                        if emp:
+                            owner_id, owner_alias = emp["id"], emp["alias"]
+                    elif not owner_id:
+                        sec = hr_workforce.get_employee_by_role(conn, "secretary")
+                        if sec:
+                            owner_id, owner_alias = sec["id"], sec["alias"]
+                    item = work_items.create_work_item(
+                        conn,
+                        title=title,
+                        brief=brief,
+                        source=str(body.get("source") or "manual").strip(),
+                        status=str(body.get("status") or "running").strip(),
+                        owner_agent_id=owner_id,
+                        owner_alias=owner_alias,
+                        room_id=str(body.get("room_id") or "").strip(),
+                        created_by=user["username"],
+                        event_text=str(body.get("event_text") or "").strip(),
+                    )
+                    return self._send_json(200, {"ok": True, "work_item": item, "counts": work_items.get_counts(conn)})
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/work-items/") and path.endswith("/action"):
+            wk_id = unquote(path.split("/")[3] if len(path.split("/")) > 3 else "").strip()
+            res = work_items.apply_action(
+                PLUGIN_MANAGER,
+                wk_id,
+                str(body.get("action") or "").strip(),
+                note=str(body.get("note") or ""),
+                actor_username=user["username"],
+                actor_display=user["display_name"],
+            )
+            return self._send_json(200 if res.get("ok") else 400, res)
+
         if path.startswith("/api/workflows/") and path.endswith("/sop"):
             wid = path.split("/")[3]
             with db.DB_LOCK:
@@ -2063,7 +2186,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             res = byoa_dispatch.create_dispatch(
                 PLUGIN_MANAGER,
                 task_text=str(body.get("task") or body.get("task_text") or ""),
-                employee=str(body.get("employee") or "阿台"),
+                employee=str(body.get("employee") or ""),
                 target_device=str(body.get("target_device") or "auto"),
                 permission_mode=str(body.get("permission_mode") or "safe"),
                 requested_by=user["username"],

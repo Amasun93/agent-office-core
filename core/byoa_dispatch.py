@@ -235,7 +235,7 @@ def create_dispatch(
     plugin_manager: Any,
     *,
     task_text: str,
-    employee: str = "阿台",
+    employee: str = "",
     target_device: str = "auto",
     permission_mode: str = "safe",
     requested_by: str = "admin",
@@ -249,7 +249,7 @@ def create_dispatch(
     handoff_ticket_id: str = "",
     room_id: str = "",
 ) -> dict[str, Any]:
-    from core import auto_review, hr_workforce, im_collab
+    from core import auto_review, hr_workforce, im_collab, work_items
 
     clean_task = str(task_text or "").strip()
     if not clean_task:
@@ -266,7 +266,11 @@ def create_dispatch(
         conn = get_db()
         try:
             init_byoa_schema(conn)
-            emp = hr_workforce.get_employee(conn, employee) or hr_workforce.list_employees(conn)[0]
+            emp = (
+                (hr_workforce.get_employee(conn, employee) if str(employee or "").strip() else None)
+                or hr_workforce.get_employee_by_role(conn, "architect")
+                or hr_workforce.list_employees(conn)[0]
+            )
             if emp["alias"] in chain and int(dispatch_hop) > 0:
                 return {"ok": False, "error": f"检测到环路回派（{emp['alias']} 已在协作链中）"}
 
@@ -322,6 +326,33 @@ def create_dispatch(
                         ts,
                     ),
                 )
+                existing_wk = work_items.find_by(conn, ticket_id=handoff_ticket_id) if handoff_ticket_id else None
+                if existing_wk:
+                    work_items.link(conn, existing_wk["id"], byoa_dispatch_id=disp_id, room_id=room_id, commit=False)
+                    work_items.set_status(
+                        conn,
+                        existing_wk["id"],
+                        "waiting_you",
+                        event_text=f"高危本机算力操作待你审批：{risk_reason}",
+                        actor=requested_by,
+                        commit=False,
+                    )
+                else:
+                    work_items.create_work_item(
+                        conn,
+                        title=clean_task[:60],
+                        brief=clean_task,
+                        source="byoa",
+                        status="waiting_you",
+                        owner_agent_id=emp["id"],
+                        owner_alias=emp["alias"],
+                        room_id=room_id,
+                        ticket_id=handoff_ticket_id,
+                        byoa_dispatch_id=disp_id,
+                        created_by=requested_by,
+                        event_text=f"触发高危护栏（{risk_reason}），待审批放行",
+                        commit=False,
+                    )
                 conn.commit()
                 row = dict(conn.execute("SELECT * FROM byoa_dispatches WHERE id = ?", (disp_id,)).fetchone())
                 return {
@@ -361,6 +392,33 @@ def create_dispatch(
                         ts,
                     ),
                 )
+                existing_wk = work_items.find_by(conn, ticket_id=handoff_ticket_id) if handoff_ticket_id else None
+                if existing_wk:
+                    work_items.link(conn, existing_wk["id"], byoa_dispatch_id=disp_id, room_id=room_id, commit=False)
+                    work_items.set_status(
+                        conn,
+                        existing_wk["id"],
+                        "running",
+                        event_text=f"已派发本机节点「{chosen['device_name']}」执行",
+                        actor=requested_by,
+                        commit=False,
+                    )
+                else:
+                    work_items.create_work_item(
+                        conn,
+                        title=clean_task[:60],
+                        brief=clean_task,
+                        source="byoa",
+                        status="running",
+                        owner_agent_id=emp["id"],
+                        owner_alias=emp["alias"],
+                        room_id=room_id,
+                        ticket_id=handoff_ticket_id,
+                        byoa_dispatch_id=disp_id,
+                        created_by=requested_by,
+                        event_text=f"已派发给本机算力节点「{chosen['device_name']}」",
+                        commit=False,
+                    )
                 conn.commit()
                 row = dict(conn.execute("SELECT * FROM byoa_dispatches WHERE id = ?", (disp_id,)).fetchone())
                 return {
@@ -425,6 +483,35 @@ def create_dispatch(
                 summary=reply_txt[:120],
                 source="cloud_failover",
             )
+            existing_wk = work_items.find_by(conn, ticket_id=handoff_ticket_id) if handoff_ticket_id else None
+            if existing_wk:
+                work_items.link(conn, existing_wk["id"], byoa_dispatch_id=disp_id, room_id=fail_room_id, commit=False)
+                work_items.set_status(
+                    conn,
+                    existing_wk["id"],
+                    "done",
+                    event_text="本机未在线，已由云端兜底完成",
+                    deliverable_summary=reply_txt[:240],
+                    actor=emp["alias"],
+                    commit=False,
+                )
+            else:
+                work_items.create_work_item(
+                    conn,
+                    title=clean_task[:60],
+                    brief=clean_task,
+                    source="byoa",
+                    status="done",
+                    owner_agent_id=emp["id"],
+                    owner_alias=emp["alias"],
+                    room_id=fail_room_id,
+                    ticket_id=handoff_ticket_id,
+                    byoa_dispatch_id=disp_id,
+                    deliverable_summary=reply_txt[:240],
+                    created_by=requested_by,
+                    event_text="本机算力离线，已由云端完成交付",
+                    commit=False,
+                )
             conn.commit()
             row = dict(conn.execute("SELECT * FROM byoa_dispatches WHERE id = ?", (disp_id,)).fetchone())
         finally:
@@ -512,7 +599,7 @@ def complete_dispatch(
     output_text: str = "",
     error_text: str = "",
 ) -> dict[str, Any]:
-    from core import auto_review, hr_workforce, im_collab
+    from core import auto_review, hr_workforce, im_collab, work_items
 
     init_byoa_schema(conn)
     row = conn.execute("SELECT * FROM byoa_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
@@ -528,6 +615,17 @@ def complete_dispatch(
             "UPDATE byoa_dispatches SET status = 'failed', error_text = ?, output_text = ?, updated_at = ? WHERE id = ?",
             (fatal[:400], str(output_text or "")[:4000], ts, dispatch_id),
         )
+        wk = work_items.find_by(conn, byoa_dispatch_id=dispatch_id)
+        if wk:
+            work_items.set_status(
+                conn,
+                wk["id"],
+                "waiting_you",
+                event_text=f"本机算力执行失败：{fatal[:80]}",
+                deliverable_summary=fatal[:180],
+                actor=device_id,
+                commit=False,
+            )
         conn.commit()
         return {"ok": False, "status": "failed", "error": fatal}
 
@@ -570,7 +668,25 @@ def complete_dispatch(
         )
 
     if disp.get("handoff_ticket_id"):
-        im_collab.act_on_ticket(conn, disp["handoff_ticket_id"], "complete", note=f"本机 {dname} 执行完成", actor=dname)
+        im_collab.act_on_ticket(
+            conn,
+            disp["handoff_ticket_id"],
+            "approve_complete",
+            note=f"本机 {dname} 执行完成",
+            actor=dname,
+            sync_work_item=False,
+        )
+    wk = work_items.find_by(conn, byoa_dispatch_id=dispatch_id)
+    if wk:
+        work_items.set_status(
+            conn,
+            wk["id"],
+            "done",
+            event_text=f"本机节点「{dname}」执行完成",
+            deliverable_summary=clean_out[:240],
+            actor=dname,
+            commit=False,
+        )
 
     conn.commit()
     return {"ok": True, "status": "done", "message_id": msg_id}
@@ -628,7 +744,15 @@ def build_chat_engine_catalog(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-def approve_or_reject_dispatch(conn: sqlite3.Connection, dispatch_id: str, approve: bool) -> dict[str, Any]:
+def approve_or_reject_dispatch(
+    conn: sqlite3.Connection,
+    dispatch_id: str,
+    approve: bool,
+    *,
+    sync_work_item: bool = True,
+) -> dict[str, Any]:
+    from core import work_items
+
     init_byoa_schema(conn)
     row = conn.execute("SELECT * FROM byoa_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
     if not row:
@@ -637,6 +761,17 @@ def approve_or_reject_dispatch(conn: sqlite3.Connection, dispatch_id: str, appro
         return {"ok": False, "error": "该任务不在待审批状态"}
     nxt = "queued" if approve else "rejected"
     conn.execute("UPDATE byoa_dispatches SET status = ?, updated_at = ? WHERE id = ?", (nxt, now_str(), dispatch_id))
+    if sync_work_item:
+        wk = work_items.find_by(conn, byoa_dispatch_id=dispatch_id)
+        if wk:
+            work_items.set_status(
+                conn,
+                wk["id"],
+                "running" if approve else "done",
+                event_text="已批准放行至本机队列" if approve else "主理人已拒绝该高危操作",
+                actor="主理人",
+                commit=False,
+            )
     conn.commit()
     return {"ok": True, "status": nxt}
 
@@ -670,7 +805,7 @@ def build_byoa_mcp_tools(plugin_manager: Any) -> list[dict[str, Any]]:
         return create_dispatch(
             plugin_manager,
             task_text=str(a.get("task") or ""),
-            employee=str(a.get("employee") or "阿台"),
+            employee=str(a.get("employee") or ""),
             target_device=str(a.get("target_device") or "auto"),
             permission_mode=str(a.get("permission_mode") or "safe"),
             allow_failover=bool(a.get("allow_failover", True)),

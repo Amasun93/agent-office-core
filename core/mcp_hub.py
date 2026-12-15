@@ -28,6 +28,7 @@ READ_ONLY_TOOLS = {
     "check_upstream_upgrade",
     "list_workflows",
     "list_workflow_runs",
+    "list_work_items",
     "get_ai_provider_balances",
 }
 

@@ -364,7 +364,12 @@ def build_review_mcp_tools() -> list[dict[str, Any]]:
         with DB_LOCK:
             conn = get_db()
             try:
-                emp = hr_workforce.get_employee(conn, str((args or {}).get("employee") or "阿秘"))
+                emp_hint = str((args or {}).get("employee") or "").strip()
+                emp = (
+                    hr_workforce.get_employee(conn, emp_hint)
+                    if emp_hint
+                    else hr_workforce.get_employee_by_role(conn, "secretary")
+                )
                 if not emp:
                     return {"ok": False, "error": "未找到对应员工"}
                 rc = record_work_receipt(

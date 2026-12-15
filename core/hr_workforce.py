@@ -685,11 +685,119 @@ def chat_generate_employee_draft(prompt_text: str, existing_aliases: set[str] | 
     return draft
 
 
+ROLE_TEMPLATE_KEYS: dict[str, str] = {
+    "secretary": "core_ami",
+    "hr": "core_azhao",
+    "architect": "core_atai",
+    "designer": "core_ashe",
+}
+TEMPLATE_ROLE_KEYS: dict[str, str] = {v: k for k, v in ROLE_TEMPLATE_KEYS.items()}
+
+
+def role_of(emp: dict[str, Any] | sqlite3.Row | None) -> str:
+    """Return canonical system role_key (secretary/hr/architect/designer) or empty string."""
+    if not emp:
+        return ""
+    if isinstance(emp, sqlite3.Row):
+        tkey = str(emp["template_key"] or "").strip()
+        rk = ""
+    else:
+        tkey = str(emp.get("template_key") or "").strip()
+        rk = str(emp.get("role_key") or "").strip()
+    if tkey in TEMPLATE_ROLE_KEYS:
+        return TEMPLATE_ROLE_KEYS[tkey]
+    return rk
+
+
+def get_employee_by_role(
+    conn: sqlite3.Connection,
+    role: str,
+    *,
+    fallback_any: bool = True,
+) -> dict[str, Any] | None:
+    """Resolve an active digital employee by semantic role_key instead of hardcoded nickname."""
+    init_hr_schema(conn)
+    r = str(role or "").strip()
+    tkey = ROLE_TEMPLATE_KEYS.get(r)
+    if tkey:
+        row = conn.execute(
+            "SELECT * FROM digital_employees WHERE template_key = ? AND status = 'active' LIMIT 1",
+            (tkey,),
+        ).fetchone()
+        if row:
+            return _emp_public(conn, row)
+    if not fallback_any:
+        return None
+    if r != "secretary":
+        sec = conn.execute(
+            "SELECT * FROM digital_employees WHERE template_key = ? AND status = 'active' LIMIT 1",
+            (ROLE_TEMPLATE_KEYS["secretary"],),
+        ).fetchone()
+        if sec:
+            return _emp_public(conn, sec)
+    any_row = conn.execute(
+        "SELECT * FROM digital_employees WHERE status = 'active' ORDER BY created_at ASC LIMIT 1"
+    ).fetchone()
+    return _emp_public(conn, any_row) if any_row else None
+
+
+def _sync_alias_references(conn: sqlite3.Connection, agent_id: str, old_alias: str, new_alias: str, new_title: str) -> None:
+    """Propagate alias/title updates to workflows, DM room titles, and work items."""
+    if new_alias and old_alias and new_alias != old_alias:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_workflows'").fetchone():
+            for wrow in conn.execute("SELECT id, steps_json FROM org_workflows").fetchall():
+                try:
+                    steps = json.loads(wrow["steps_json"] or "[]")
+                except Exception:
+                    continue
+                if not isinstance(steps, list):
+                    continue
+                changed = False
+                for st in steps:
+                    if isinstance(st, dict):
+                        if str(st.get("actor_alias") or "") == old_alias:
+                            st["actor_alias"] = new_alias
+                            changed = True
+                        if str(st.get("owner_name") or "") == old_alias:
+                            st["owner_name"] = new_alias
+                            changed = True
+                if changed:
+                    conn.execute(
+                        "UPDATE org_workflows SET steps_json = ? WHERE id = ?",
+                        (json.dumps(steps, ensure_ascii=False), wrow["id"]),
+                    )
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_items'").fetchone():
+            conn.execute(
+                "UPDATE work_items SET owner_alias = ? WHERE owner_agent_id = ?",
+                (new_alias, agent_id),
+            )
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='im_rooms'").fetchone():
+        dm_title = f"{new_alias} · {new_title}"
+        for rrow in conn.execute("SELECT id, members_json FROM im_rooms WHERE kind = 'dm'").fetchall():
+            try:
+                members = json.loads(rrow["members_json"] or "[]")
+            except Exception:
+                members = []
+            if agent_id in members or str(rrow["id"]).endswith(f":{agent_id}"):
+                conn.execute("UPDATE im_rooms SET title = ? WHERE id = ?", (dm_title, rrow["id"]))
+
+
 def update_employee(conn: sqlite3.Connection, agent_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     init_hr_schema(conn)
     row = conn.execute("SELECT * FROM digital_employees WHERE id = ?", (agent_id,)).fetchone()
     if not row:
         return {"ok": False, "error": "数字员工不存在"}
+    old_alias = str(row["alias"] or "").strip()
+    new_alias = str(payload.get("alias") if "alias" in payload else old_alias).strip()
+    if not (1 <= len(new_alias) <= 12):
+        return {"ok": False, "error": "昵称长度需在 1 到 12 个字之间"}
+    if new_alias != old_alias:
+        dup = conn.execute(
+            "SELECT id FROM digital_employees WHERE alias = ? AND id != ?",
+            (new_alias, agent_id),
+        ).fetchone()
+        if dup:
+            return {"ok": False, "error": f"「{new_alias}」已被其他同事占用"}
     title = str(payload.get("title") if "title" in payload else row["title"]).strip()
     duties = str(payload.get("duties") if "duties" in payload else row["duties"]).strip()
     soul_anchor = str(payload.get("soul_anchor") if "soul_anchor" in payload else row["soul_anchor"]).strip()
@@ -708,11 +816,13 @@ def update_employee(conn: sqlite3.Connection, agent_id: str, payload: dict[str, 
     conn.execute(
         """
         UPDATE digital_employees
-        SET title = ?, duties = ?, soul_anchor = ?, red_lines = ?, tagline = ?, route_keywords_json = ?, updated_at = ?
+        SET alias = ?, title = ?, duties = ?, soul_anchor = ?, red_lines = ?, tagline = ?, route_keywords_json = ?, updated_at = ?
         WHERE id = ?
         """,
-        (title, duties, soul_anchor, red_lines, tagline, kws_json, now_str(), agent_id),
+        (new_alias, title, duties, soul_anchor, red_lines, tagline, kws_json, now_str(), agent_id),
     )
+    if new_alias != old_alias or title != str(row["title"] or "").strip():
+        _sync_alias_references(conn, agent_id, old_alias, new_alias, title)
     conn.commit()
     return {"ok": True, "employee": _emp_public(conn, conn.execute("SELECT * FROM digital_employees WHERE id = ?", (agent_id,)).fetchone())}
 
@@ -722,8 +832,8 @@ def archive_employee(conn: sqlite3.Connection, agent_id: str) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM digital_employees WHERE id = ?", (agent_id,)).fetchone()
     if not row:
         return {"ok": False, "error": "数字员工不存在"}
-    if str(row["alias"]) in ("阿秘", "阿招"):
-        return {"ok": False, "error": "「阿秘」与「阿招」为核心底座中枢，不可卸岗停用"}
+    if role_of(row) in ("secretary", "hr"):
+        return {"ok": False, "error": "「总控秘书」与「组织人事」为核心底座中枢，不可卸岗停用"}
     conn.execute("UPDATE digital_employees SET status = 'archived', seat_slot_index = -1, updated_at = ? WHERE id = ?", (now_str(), agent_id))
     conn.commit()
     return {"ok": True, "alias": str(row["alias"])}
@@ -789,7 +899,7 @@ def route_task(conn: sqlite3.Connection, task_text: str) -> dict[str, Any]:
                 score += 3 if len(k) >= 3 else 2
                 hits.append(str(kw))
         # Slight penalty for fallback secretary so specialists win ties
-        if emp["alias"] == "阿秘" and score > 0:
+        if role_of(emp) == "secretary" and score > 0:
             score = max(1, score - 1)
         if score > best_score:
             best_score = score
@@ -797,7 +907,7 @@ def route_task(conn: sqlite3.Connection, task_text: str) -> dict[str, Any]:
             matched_kws = hits
 
     if not best_emp:
-        best_emp = next((e for e in employees if e["alias"] == "阿秘"), employees[0] if employees else None)
+        best_emp = next((e for e in employees if role_of(e) == "secretary"), employees[0] if employees else None)
     return {
         "employee": best_emp,
         "score": best_score,
@@ -820,7 +930,7 @@ def route_best_specialist(
 
     cur_emp = res.get("employee")
     cur_score = int(res.get("score") or 0)
-    if cur_emp and cur_emp["alias"] != "阿秘" and cur_score >= 2:
+    if cur_emp and role_of(cur_emp) != "secretary" and cur_score >= 2:
         return res
 
     text = str(task_text or "").lower()
@@ -879,6 +989,7 @@ def _emp_public(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     except Exception:
         genes = {}
     d["department_name"] = str(dept["name"]) if dept else "综合部"
+    d["role_key"] = role_of(row)
     d["route_keywords"] = kws if isinstance(kws, list) else []
     d["avatar_genes"] = genes if isinstance(genes, dict) else {}
     d["memory_count"] = int(mem_cnt_row["cnt"]) if mem_cnt_row else 0

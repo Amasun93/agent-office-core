@@ -160,7 +160,6 @@ def bootstrap_capabilities(conn: sqlite3.Connection) -> None:
 
     init_capabilities_schema(conn)
     existing_wf_count = int(conn.execute("SELECT COUNT(*) FROM org_workflows").fetchone()[0])
-    default_enabled = 1 if existing_wf_count == 0 else 0
     preset = _load_suites_preset()
     ts = now_str()
     for wf in (preset.get("workflows") or []):
@@ -170,6 +169,7 @@ def bootstrap_capabilities(conn: sqlite3.Connection) -> None:
         exists = conn.execute("SELECT 1 FROM org_workflows WHERE id = ?", (wid,)).fetchone()
         if exists:
             continue
+        wf_enabled = 1 if (existing_wf_count == 0 and wid == "wf_meeting_closed_loop") else 0
         conn.execute(
             """
             INSERT INTO org_workflows
@@ -184,7 +184,7 @@ def bootstrap_capabilities(conn: sqlite3.Connection) -> None:
                 str(wf.get("summary") or ""),
                 str(wf.get("trigger_hint") or ""),
                 json.dumps(wf.get("steps") or [], ensure_ascii=False),
-                default_enabled,
+                wf_enabled,
                 ts,
                 ts,
             ),
@@ -958,7 +958,8 @@ def _infer_step_from_clause(conn: sqlite3.Connection, clause: str) -> dict[str, 
     if not emp:
         routed = hr_workforce.route_task(conn, clean)
         emp = routed.get("employee")
-    alias = emp["alias"] if emp else "阿秘"
+    sec_emp = hr_workforce.get_employee_by_role(conn, "secretary")
+    alias = emp["alias"] if emp else (sec_emp["alias"] if sec_emp else "总控秘书")
     skills = list_employee_skills(conn, emp["id"]) if emp else []
     mod_id = chat_actions._match_plugin_id(clean)
     matched_skill = next((sk["name"] for sk in skills if mod_id and sk.get("paired_module") == mod_id), "")
@@ -991,10 +992,12 @@ def conversational_edit_workflow(
         return {"ok": False, "error": "写一句你想怎么新建或调整工作流的话吧"}
 
     # Auto-pick the best employee to handle this workflow change
-    handler = hr_workforce.get_employee(conn, "阿秘") or hr_workforce.get_employee(conn, "阿招")
+    sec_emp = hr_workforce.get_employee_by_role(conn, "secretary")
+    hr_emp = hr_workforce.get_employee_by_role(conn, "hr", fallback_any=False) or sec_emp
+    handler = sec_emp or hr_emp
     if "招" in text or "岗位" in text or "技能" in text:
-        handler = hr_workforce.get_employee(conn, "阿招") or handler
-    badge = f"[{handler['badge_icon']} {handler['alias']}（{handler['real_name']}）已上岗 · 已加载 {handler['memory_count']} 条记忆]" if handler else "[📋 阿秘已处理]"
+        handler = hr_emp or handler
+    badge = f"[{handler['badge_icon']} {handler['alias']}（{handler['real_name']}）已上岗 · 已加载 {handler['memory_count']} 条记忆]" if handler else "[📋 统筹中枢已处理]"
 
     wfs = list_workflows(conn)
     target_wf = next((w for w in wfs if target_wf_id and w["id"] == target_wf_id), None)
@@ -1057,7 +1060,7 @@ def conversational_edit_workflow(
             conn,
             title=f"新建工作流《{created['name']}》",
             items=[{"tag": "工作流", "tone": "green", "text": f"{len(steps)} 步接力流程：{text[:80]}"}],
-            author=handler["alias"] if handler else "阿秘",
+            author=handler["alias"] if handler else "总控秘书",
         )
         return {
             "ok": True,
@@ -1158,7 +1161,7 @@ def conversational_edit_workflow(
         conn,
         title=f"调整工作流《{updated['name']}》v{new_ver}",
         items=[{"tag": "工作流", "tone": "blue", "text": action_desc}],
-        author=handler["alias"] if handler else "阿秘",
+        author=handler["alias"] if handler else "总控秘书",
     )
     return {
         "ok": True,
@@ -1167,6 +1170,19 @@ def conversational_edit_workflow(
         "handler_employee": handler,
         "reply_text": f"{badge}\n已更新《{updated['name']}》（v{new_ver}）：{action_desc}。",
     }
+
+
+def set_workflow_enabled(conn: sqlite3.Connection, wf_id: str, enabled: bool) -> dict[str, Any]:
+    init_capabilities_schema(conn)
+    row = conn.execute("SELECT * FROM org_workflows WHERE id = ?", (wf_id,)).fetchone()
+    if not row:
+        return {"ok": False, "error": "工作流不存在"}
+    conn.execute(
+        "UPDATE org_workflows SET enabled = ?, updated_at = ? WHERE id = ?",
+        (1 if enabled else 0, now_str(), wf_id),
+    )
+    conn.commit()
+    return {"ok": True, "workflow": _norm_wf_row(conn.execute("SELECT * FROM org_workflows WHERE id = ?", (wf_id,)).fetchone())}
 
 
 def update_workflow_sop(
@@ -1270,6 +1286,58 @@ def list_workflow_runs(conn: sqlite3.Connection, workflow_id: str = "", status: 
     return [_format_run_row(r) for r in rows]
 
 
+def _insert_workflow_run_record(
+    conn: sqlite3.Connection,
+    wf: dict[str, Any],
+    *,
+    title: str = "",
+    context_note: str = "",
+    username: str = "admin",
+    display_name: str = "主理人",
+) -> dict[str, Any]:
+    steps = wf["steps"]
+    ts = now_str()
+    run_id = "wfr_" + secrets.token_hex(4)
+    first_step = steps[0]
+    init_status = "waiting_approval" if first_step.get("node_type") == "human_approval" else "running"
+    clean_note = str(context_note or title or "").strip()
+    clean_title = str(title or "").strip()[:100]
+    final_title = clean_title or f"{wf['name']} · {ts[:10]}"
+    logs = [{
+        "at": ts,
+        "action": "started",
+        "step_index": 0,
+        "step_title": first_step.get("title") or "第 1 步",
+        "actor": display_name or username,
+        "note": clean_note[:240] or "发起流转单",
+    }]
+    conn.execute(
+        """
+        INSERT INTO org_workflow_runs
+            (id, workflow_id, workflow_name, workflow_version, title, context_note,
+             steps_snapshot_json, current_step_index, status, step_logs_json,
+             started_by, started_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+        """,
+        (
+            run_id,
+            wf["id"],
+            wf["name"],
+            int(wf.get("version") or 1),
+            final_title,
+            clean_note[:800],
+            json.dumps(steps, ensure_ascii=False),
+            init_status,
+            json.dumps(logs, ensure_ascii=False),
+            display_name or username,
+            ts,
+            ts,
+        ),
+    )
+    conn.execute("UPDATE org_workflows SET run_count = run_count + 1, updated_at = ? WHERE id = ?", (ts, wf["id"]))
+    return _format_run_row(conn.execute("SELECT * FROM org_workflow_runs WHERE id = ?", (run_id,)).fetchone())
+
+
 def start_workflow_run(
     plugin_manager: Any,
     wf_id: str,
@@ -1278,11 +1346,12 @@ def start_workflow_run(
     context_note: str = "",
     username: str = "admin",
     display_name: str = "主理人",
+    work_item_id: str = "",
+    sync_work_item: bool = True,
 ) -> dict[str, Any]:
-    from core import hr_workforce
+    from core import hr_workforce, work_items
 
     clean_note = str(context_note or title or "").strip()
-    clean_title = str(title or "").strip()[:100]
     with DB_LOCK:
         conn = get_db()
         try:
@@ -1297,6 +1366,7 @@ def start_workflow_run(
 
             active_aliases = {e["alias"] for e in hr_workforce.list_employees(conn, include_archived=False)}
             catalog_by_alias = {t["alias"]: t for t in hr_workforce.load_market_catalog()}
+            first_emp = None
             for st in steps:
                 mid = str(st.get("module_id") or "").strip()
                 if mid and plugin_manager and mid not in plugin_manager.get_enabled_ids(conn):
@@ -1306,47 +1376,56 @@ def start_workflow_run(
                     if al and al not in active_aliases and al in catalog_by_alias:
                         hr_workforce.onboard_from_market(conn, catalog_by_alias[al]["template_key"], actor_username=username)
                         active_aliases.add(al)
+                    if not first_emp and al:
+                        first_emp = hr_workforce.get_employee(conn, al)
 
-            ts = now_str()
-            run_id = "wfr_" + secrets.token_hex(4)
-            first_step = steps[0]
-            init_status = "waiting_approval" if first_step.get("node_type") == "human_approval" else "running"
-            logs = [{
-                "at": ts,
-                "action": "started",
-                "step_index": 0,
-                "step_title": first_step.get("title") or "第 1 步",
-                "actor": display_name or username,
-                "note": clean_note[:240] or "发起流转单",
-            }]
-            final_title = clean_title or f"{wf['name']} · {ts[:10]}"
-            conn.execute(
-                """
-                INSERT INTO org_workflow_runs
-                    (id, workflow_id, workflow_name, workflow_version, title, context_note,
-                     steps_snapshot_json, current_step_index, status, step_logs_json,
-                     started_by, started_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    wf["id"],
-                    wf["name"],
-                    int(wf.get("version") or 1),
-                    final_title,
-                    clean_note[:800],
-                    json.dumps(steps, ensure_ascii=False),
-                    init_status,
-                    json.dumps(logs, ensure_ascii=False),
-                    display_name or username,
-                    ts,
-                    ts,
-                ),
+            run_obj = _insert_workflow_run_record(
+                conn,
+                wf,
+                title=title,
+                context_note=clean_note,
+                username=username,
+                display_name=display_name,
             )
-            conn.execute("UPDATE org_workflows SET run_count = run_count + 1, updated_at = ? WHERE id = ?", (ts, wf_id))
+            wk_obj = None
+            if sync_work_item:
+                wk_status = "waiting_you" if run_obj["status"] == "waiting_approval" else "running"
+                owner = first_emp or hr_workforce.get_employee_by_role(conn, "secretary")
+                if work_item_id:
+                    wk_obj = work_items.link(
+                        conn,
+                        work_item_id,
+                        workflow_id=wf["id"],
+                        workflow_run_id=run_obj["id"],
+                        owner_agent_id=owner["id"] if owner else "",
+                        owner_alias=owner["alias"] if owner else "",
+                        commit=False,
+                    )
+                    work_items.set_status(
+                        conn,
+                        work_item_id,
+                        wk_status,
+                        event_text=f"已启动工作流《{wf['name']}》",
+                        actor=display_name or username,
+                        commit=False,
+                    )
+                else:
+                    wk_obj = work_items.create_work_item(
+                        conn,
+                        title=run_obj["title"],
+                        brief=clean_note,
+                        source="workflow",
+                        status=wk_status,
+                        owner_agent_id=owner["id"] if owner else "",
+                        owner_alias=owner["alias"] if owner else "",
+                        workflow_id=wf["id"],
+                        workflow_run_id=run_obj["id"],
+                        created_by=username,
+                        event_text=f"启动《{wf['name']}》流转单",
+                        commit=False,
+                    )
             conn.commit()
-            run_obj = _format_run_row(conn.execute("SELECT * FROM org_workflow_runs WHERE id = ?", (run_id,)).fetchone())
-            return {"ok": True, "run": run_obj, "workflow": wf}
+            return {"ok": True, "run": run_obj, "workflow": wf, "work_item": wk_obj}
         finally:
             conn.close()
 
@@ -1360,8 +1439,9 @@ def advance_workflow_run(
     reject_to_index: int | None = None,
     actor_username: str = "admin",
     actor_display: str = "主理人",
+    sync_work_item: bool = True,
 ) -> dict[str, Any]:
-    from core import hr_workforce
+    from core import hr_workforce, work_items
 
     init_capabilities_schema(conn)
     row = conn.execute("SELECT * FROM org_workflow_runs WHERE id = ?", (run_id,)).fetchone()
@@ -1399,6 +1479,10 @@ def advance_workflow_run(
             "UPDATE org_workflow_runs SET status = 'cancelled', step_logs_json = ?, updated_at = ? WHERE id = ?",
             (json.dumps(logs, ensure_ascii=False), ts, run_id),
         )
+        if sync_work_item:
+            wk = work_items.find_by(conn, workflow_run_id=run_id)
+            if wk:
+                work_items.set_status(conn, wk["id"], "archived", event_text=clean_note or "流程已取消归档", actor=actor_label, commit=False)
         conn.commit()
         return {"ok": True, "run": _format_run_row(conn.execute("SELECT * FROM org_workflow_runs WHERE id = ?", (run_id,)).fetchone())}
 
@@ -1444,6 +1528,17 @@ def advance_workflow_run(
                 if up.get("id"):
                     conn.execute("UPDATE cog_encounters SET consumed_by_id = ? WHERE id = ?", (up["id"], enc["id"]))
                 captured = {"agent": emp["alias"], "encounter_id": enc["id"]}
+        if sync_work_item:
+            wk = work_items.find_by(conn, workflow_run_id=run_id)
+            if wk:
+                work_items.set_status(
+                    conn,
+                    wk["id"],
+                    "waiting_you" if new_status == "waiting_approval" else "running",
+                    event_text=clean_note or f"打回至「{tgt_step.get('title')}」",
+                    actor=actor_label,
+                    commit=False,
+                )
         conn.commit()
         return {
             "ok": True,
@@ -1465,6 +1560,7 @@ def advance_workflow_run(
             "UPDATE org_workflow_runs SET status = 'completed', step_logs_json = ?, updated_at = ? WHERE id = ?",
             (json.dumps(logs, ensure_ascii=False), ts, run_id),
         )
+        nxt_status = "completed"
     else:
         nxt_step = steps[next_idx]
         nxt_status = "waiting_approval" if nxt_step.get("node_type") == "human_approval" else "running"
@@ -1472,6 +1568,19 @@ def advance_workflow_run(
             "UPDATE org_workflow_runs SET current_step_index = ?, status = ?, step_logs_json = ?, updated_at = ? WHERE id = ?",
             (next_idx, nxt_status, json.dumps(logs, ensure_ascii=False), ts, run_id),
         )
+    if sync_work_item:
+        wk = work_items.find_by(conn, workflow_run_id=run_id)
+        if wk:
+            wk_st = "done" if nxt_status == "completed" else ("waiting_you" if nxt_status == "waiting_approval" else "running")
+            work_items.set_status(
+                conn,
+                wk["id"],
+                wk_st,
+                event_text=clean_note or f"完成「{cur_step.get('title')}」",
+                deliverable_summary=(clean_note or "流程全部完成") if wk_st == "done" else "",
+                actor=actor_label,
+                commit=False,
+            )
     conn.commit()
     return {"ok": True, "run": _format_run_row(conn.execute("SELECT * FROM org_workflow_runs WHERE id = ?", (run_id,)).fetchone())}
 
@@ -1484,13 +1593,17 @@ def run_workflow_dispatch(
     username: str = "admin",
     display_name: str = "工作室主理人",
 ) -> dict[str, Any]:
-    """Run a formed workflow: ensure participating staff & modules are ready, then relay via grp:all-team."""
-    from core import hr_workforce, im_collab
+    """Run a formed workflow: create run + unified work_item, relay via grp:all-team, advance AI steps, and wire human gate."""
+    from core import hr_workforce, im_collab, work_items
 
     clean_brief = str(task_brief or "").strip()
     if not clean_brief:
         return {"ok": False, "error": "写一句本次要跑这个流程的具体事情吧"}
 
+    sec_alias = "总控秘书"
+    owner_emp = None
+    run_obj: dict[str, Any] = {}
+    wk_obj: dict[str, Any] = {}
     with DB_LOCK:
         conn = get_db()
         try:
@@ -1500,7 +1613,10 @@ def run_workflow_dispatch(
                 return {"ok": False, "error": "未找到该工作流"}
             wf = _norm_wf_row(row)
 
-            # Ensure needed employees & paired modules are ready
+            sec_emp = hr_workforce.get_employee_by_role(conn, "secretary")
+            if sec_emp:
+                sec_alias = sec_emp["alias"]
+
             active_aliases = {e["alias"] for e in hr_workforce.list_employees(conn, include_archived=False)}
             catalog_by_alias = {t["alias"]: t for t in hr_workforce.load_market_catalog()}
             relay_aliases: list[str] = []
@@ -1516,15 +1632,35 @@ def run_workflow_dispatch(
                     if al and al in active_aliases and al not in relay_aliases:
                         relay_aliases.append(al)
 
-            conn.execute(
-                "UPDATE org_workflows SET run_count = run_count + 1, updated_at = ? WHERE id = ?",
-                (now_str(), wf_id),
+            owner_emp = (hr_workforce.get_employee(conn, relay_aliases[0]) if relay_aliases else None) or sec_emp
+            run_obj = _insert_workflow_run_record(
+                conn,
+                wf,
+                title=f"《{wf['name'][:18]}》{clean_brief[:42]}",
+                context_note=clean_brief,
+                username=username,
+                display_name=display_name,
+            )
+            wk_obj = work_items.create_work_item(
+                conn,
+                title=run_obj["title"],
+                brief=clean_brief,
+                source="workflow",
+                status="waiting_you" if run_obj["status"] == "waiting_approval" else "running",
+                owner_agent_id=owner_emp["id"] if owner_emp else "",
+                owner_alias=owner_emp["alias"] if owner_emp else (relay_aliases[0] if relay_aliases else sec_alias),
+                room_id="grp:all-team",
+                workflow_id=wf["id"],
+                workflow_run_id=run_obj["id"],
+                created_by=username,
+                event_text=f"按成型工作流《{wf['name']}》启动全员接力",
+                commit=False,
             )
             conn.commit()
         finally:
             conn.close()
 
-    mentions = " ".join(f"@{a}" for a in relay_aliases) if relay_aliases else "@阿秘"
+    mentions = " ".join(f"@{a}" for a in relay_aliases) if relay_aliases else f"@{sec_alias}"
     kickoff_msg = f"{mentions} 按成型工作流《{wf['name']}》协作推进：{clean_brief}"
     chat_res = im_collab.send_chat_and_reply(
         room_id="grp:all-team",
@@ -1536,23 +1672,65 @@ def run_workflow_dispatch(
     )
 
     ticket_created = None
-    human_step = next((st for st in wf["steps"] if st.get("actor_type") == "human"), None)
-    if human_step and relay_aliases:
-        with DB_LOCK:
-            conn = get_db()
-            try:
+    with DB_LOCK:
+        conn = get_db()
+        try:
+            init_capabilities_schema(conn)
+            for _ in range(len(wf["steps"]) + 1):
+                rrow = conn.execute("SELECT * FROM org_workflow_runs WHERE id = ?", (run_obj["id"],)).fetchone()
+                if not rrow:
+                    break
+                cur_run = _format_run_row(rrow)
+                if cur_run["status"] in ("completed", "cancelled"):
+                    run_obj = cur_run
+                    break
+                cur_step = cur_run.get("current_step") or {}
+                if cur_step.get("node_type") == "human_approval" or cur_step.get("actor_type") == "human":
+                    run_obj = cur_run
+                    break
+                step_actor = str(cur_step.get("actor_alias") or sec_alias)
+                adv = advance_workflow_run(
+                    conn,
+                    run_obj["id"],
+                    action="complete",
+                    note=f"{step_actor} 已完成首轮接力产出",
+                    actor_username="system",
+                    actor_display=step_actor,
+                    sync_work_item=True,
+                )
+                if not adv.get("ok"):
+                    break
+                run_obj = adv.get("run") or cur_run
+
+            human_step = next((st for st in wf["steps"] if st.get("actor_type") == "human"), None)
+            if human_step and (relay_aliases or sec_alias):
+                target_agent = relay_aliases[-1] if relay_aliases else sec_alias
                 tk_res = im_collab.create_handoff_ticket(
                     conn,
                     title=f"《{wf['name'][:16]}》待你拍板",
                     from_actor="工作流自动流转",
-                    to_agent_identifier=relay_aliases[-1],
+                    to_agent_identifier=target_agent,
                     detail=f"任务：{clean_brief[:100]}；待确认节点：{human_step.get('title')}",
                     created_by=username,
+                    work_item_id=wk_obj["id"],
+                    workflow_run_id=run_obj["id"],
+                    sync_work_item=False,
                 )
                 if tk_res.get("ok"):
                     ticket_created = tk_res["ticket"]
-            finally:
-                conn.close()
+                    work_items.link(conn, wk_obj["id"], ticket_id=ticket_created["id"], commit=False)
+                    work_items.set_status(
+                        conn,
+                        wk_obj["id"],
+                        "waiting_you",
+                        event_text=f"待你拍板节点「{human_step.get('title')}」（{ticket_created['short_code']}）",
+                        actor="系统流转",
+                        commit=False,
+                    )
+            wk_obj = work_items.get_detail(conn, wk_obj["id"]) or wk_obj
+            conn.commit()
+        finally:
+            conn.close()
 
     return {
         "ok": True,
@@ -1560,4 +1738,8 @@ def run_workflow_dispatch(
         "room_id": "grp:all-team",
         "replies": chat_res.get("replies") or [],
         "ticket": ticket_created,
+        "handoff_ticket": ticket_created,
+        "run": run_obj,
+        "work_item": wk_obj,
+        "chat": chat_res,
     }

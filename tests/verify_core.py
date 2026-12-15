@@ -97,10 +97,11 @@ def scan_cleanroom() -> None:
     sb_end = idx_html.find("</aside>", sb_start)
     sb_block = idx_html[sb_start:sb_end]
     assert 'href="/tv"' not in sb_block and 'href="/im"' not in sb_block, "Sidebar still contains redundant /tv or /im links"
+    assert 'data-tab="work"' in sb_block and 'data-tab="plugins"' not in sb_block and 'data-tab="byoa"' not in sb_block, "Sidebar should keep only 5 core entries + settings"
     with open(os.path.join(ROOT, "web/static/app.js"), "r", encoding="utf-8") as f:
         app_js = f.read()
     assert "chgAddForm" not in app_js, "Changelog modal should remain strictly AI-maintained without manual input form"
-    print("[PASS] UI beginner de-jargoning & v2.4 sidebar/changelog clean check OK")
+    print("[PASS] UI beginner de-jargoning & v3.0 5-item sidebar/changelog clean check OK")
 
 
 def main() -> None:
@@ -171,7 +172,10 @@ def main() -> None:
         assert st == 200 and boot0["onboarding_progress"]["done_count"] == 0
         assert boot0["settings"].get("onboarding_completed") == "0"
         assert boot0["office_tree"] == [], f"Expected clean empty office_tree by default, got {boot0['office_tree']}"
-        print("[PASS] Initial onboarding progress 0/4 & clean zero-office sidebar default OK")
+        assert "work_counts" in boot0 and boot0["work_counts"]["waiting_you"] == 0, f"Expected clean work_counts in bootstrap: {boot0.get('work_counts')}"
+        en_wfs0 = [w["id"] for w in (boot0.get("workflows") or []) if w.get("enabled")]
+        assert en_wfs0 == ["wf_meeting_closed_loop"], f"Expected only wf_meeting_closed_loop enabled on fresh DB, got {en_wfs0}"
+        print("[PASS] Initial onboarding progress 0/4, clean zero-office & generic wf_meeting_closed_loop preset default OK")
 
         # Check market templates count == 16 total (4 boot + 12 market across 5 zones, including 阿鸿)
         st, mkt = c.req("GET", "/api/market")
@@ -365,6 +369,16 @@ def main() -> None:
         assert st == 200 and wf_new["ok"] and wf_new["action"] == "created"
         st, wf_run = c.req("POST", "/api/workflows/wf_monthly_close/run", {"task": "核对12月耗材采购与闲鱼入账"})
         assert st == 200 and wf_run["ok"] and len(wf_run["replies"]) >= 1
+        assert wf_run.get("run") and wf_run.get("work_item"), f"Expected run & work_item in run_workflow_dispatch: {wf_run}"
+        wk_wf_id = wf_run["work_item"]["id"]
+        st_wklist, wk_list = c.req("GET", "/api/work-items")
+        assert st_wklist == 200 and any(x["id"] == wk_wf_id for x in wk_list["items"])
+        st_wkapp, wk_app = c.req("POST", f"/api/work-items/{wk_wf_id}/action", {"action": "approve", "note": "核对无误放行"})
+        assert st_wkapp == 200 and wk_app["ok"]
+        if wf_run.get("handoff_ticket"):
+            st_tkchk, tk_chk = c.req("GET", "/api/tickets")
+            linked_tk = next((t for t in tk_chk["tickets"] if t["id"] == wf_run["handoff_ticket"]["id"]), None)
+            assert linked_tk and linked_tk["status"] == "completed", f"Expected linked ticket completed, got {linked_tk}"
         st, disp = c.req("POST", "/api/chat/dispatch", {"content": "帮我核算一下ABS支架BOM成本并核对本月收支", "auto_onboard": True})
         assert st == 200 and disp["ok"] and disp["target_employee"]["alias"] == "阿账"
         print("[PASS] Formed Workflows (Conversational Edit, Create, Run) & Universal Dialog Auto-Dispatch OK")
@@ -381,9 +395,9 @@ def main() -> None:
         assert st == 200 and bkp["ok"] and "mcp_token" not in json.dumps(bkp) and "password_hash" not in json.dumps(bkp)
         print("[PASS] DSM Studio OS (Dual Changelog, Wish Workshop, Ctrl+K Search, Safe Backup) OK")
 
-        # v2.4.0 / v2.5.0 / v2.6.0 / v2.7.0 / v2.8.0 / v2.9.0 / v2.9.1 / v2.10.0 Checks
+        # v2.4.0 - v3.0.0 Checks
         st, hlth = c.req("GET", "/api/health")
-        assert st == 200 and hlth["version"] == "2.10.0", f"Expected v2.10.0, got {hlth}"
+        assert st == 200 and hlth["version"] == "3.0.0", f"Expected v3.0.0, got {hlth}"
 
         st, sc1 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "周五下午2点安排车贴打样测试"})
         assert st == 200 and sc1["ok"] and "[📋 阿秘（秦秘）日程秘书]" in sc1["reply"]
@@ -613,7 +627,7 @@ def main() -> None:
 
         # v2.7.0 Checks: Upgrade Status, Read-Only MCP Upgrade Assessment & Isolated Git One-Click Upgrade + Conflict Protection
         st_us, us_res = c.req("GET", "/api/upgrade/status")
-        assert st_us == 200 and us_res["app_version"] == "v2.10.0" and us_res["personalizations"]["user_memories_count"] >= 1
+        assert st_us == 200 and us_res["app_version"] == "v3.0.0" and us_res["personalizations"]["user_memories_count"] >= 1
         st_mc, mc_res = c.req(
             "POST",
             "/mcp",
@@ -735,6 +749,48 @@ def main() -> None:
             assert st_fb == 200 and fb_res["ok"] and fb_res["replies"][0]["meta"].get("fallback_reason")
             print("[PASS] v2.10.0 Unified Chat Engine Catalog, Explicit Cloud Model & BYOA Failover OK")
 
+            # v3.0.0 Checks: Work Items Lifecycle, Role-Key Decoupling & Alias Rename, Generic Categories, MCP list_work_items
+            st_wc, wc_res = c.req("POST", "/api/work-items", {"title": "核对合同终稿", "brief": "跟进客户盖章回传", "source": "manual"})
+            assert st_wc == 200 and wc_res["ok"] and wc_res["work_item"]["status"] == "running"
+            wk_man_id = wc_res["work_item"]["id"]
+            st_wcmp, wcmp_res = c.req("POST", f"/api/work-items/{wk_man_id}/action", {"action": "complete", "note": "客户已盖章"})
+            assert st_wcmp == 200 and wcmp_res["work_item"]["status"] == "done" and wcmp_res["counts"]["done"] >= 1
+            st_warc, warc_res = c.req("POST", f"/api/work-items/{wk_man_id}/action", {"action": "archive"})
+            assert st_warc == 200 and warc_res["work_item"]["status"] == "archived" and warc_res["counts"]["archived"] >= 1
+
+            st_bt, bt_now = c.req("GET", "/api/bootstrap")
+            sec_emp = next((e for e in bt_now["employees"] if e.get("role_key") == "secretary"), None)
+            assert sec_emp is not None, "Expected role_key == 'secretary' in bootstrap employees"
+            st_ren, ren_res = c.req("PUT", f"/api/employees/{sec_emp['id']}", {"alias": "小林"})
+            assert st_ren == 200 and ren_res["ok"] and ren_res["employee"]["alias"] == "小林"
+            st_arch_blk, arch_blk = c.req("POST", f"/api/employees/{sec_emp['id']}/archive", {})
+            assert st_arch_blk == 400 and not arch_blk["ok"], "Expected core secretary archive blocked even after rename"
+            st_bt2, bt_after_ren = c.req("GET", "/api/bootstrap")
+            sec_after = next((e for e in bt_after_ren["employees"] if e["id"] == sec_emp["id"]), None)
+            assert sec_after and sec_after["role_key"] == "secretary" and sec_after["alias"] == "小林"
+            st_ren_bk, _ = c.req("PUT", f"/api/employees/{sec_emp['id']}", {"alias": "阿秘"})
+            assert st_ren_bk == 200
+
+            sys.path.insert(0, ROOT)
+            from modules.schedule_todos import backend as _sched_be
+            assert _sched_be._infer_category("3D打印零件打样") != "造物", "Schedule category must not infer domain-specific 造物"
+
+            st_wftog, wftog = c.req("POST", "/api/workflows/wf_edu_paper/toggle", {"enabled": True})
+            assert st_wftog == 200 and wftog["workflow"]["enabled"] is True
+            st_wftog2, wftog2 = c.req("POST", "/api/workflows/wf_edu_paper/toggle", {"enabled": False})
+            assert st_wftog2 == 200 and wftog2["workflow"]["enabled"] is False
+
+            st_mwk, mwk_res = c.req(
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 39, "method": "tools/call", "params": {"name": "list_work_items", "arguments": {"status": "done"}}},
+                extra_headers={"Authorization": f"Bearer {mcp_tok}"},
+            )
+            assert st_mwk == 200
+            mwk_payload = json.loads(mwk_res["result"]["content"][0]["text"])
+            assert mwk_payload["ok"] is True and isinstance(mwk_payload["items"], list)
+            print("[PASS] v3.0.0 Work Items Center, Role-Key Decoupling, Generic Categories & MCP list_work_items OK")
+
             # Clean clear key endpoint restores unconfigured state
             for p_clr in ("deepseek", "kimi", "siliconflow", "doubao"):
                 st_clr, clr_res = c.req("POST", "/api/llm/provider/clear-key", {"provider": p_clr})
@@ -788,25 +844,25 @@ def main() -> None:
             sconn.commit()
             sconn.close()
 
-            # Simulate upstream releasing v2.9.9
+            # Simulate upstream releasing v3.9.9
             up_studio_py = os.path.join(up_repo, "core", "studio_os.py")
             with open(up_studio_py, "r", encoding="utf-8") as f:
                 src_txt = f.read()
             import re as _re
-            src_txt = _re.sub(r'APP_VERSION\s*=\s*"[^"]+"', 'APP_VERSION = "2.9.9"', src_txt, count=1)
+            src_txt = _re.sub(r'APP_VERSION\s*=\s*"[^"]+"', 'APP_VERSION = "3.9.9"', src_txt, count=1)
             src_txt = src_txt.replace(
                 "BUILTIN_RELEASES: list[dict[str, Any]] = [",
-                'BUILTIN_RELEASES: list[dict[str, Any]] = [\n    {"version": "v2.9.9", "title": "安全护栏与性能优化", "date": "2026-12-16", "author": "系统内置", "items": [{"tag": "安全", "tone": "green", "text": "优化远端连接稳定性"}]},',
+                'BUILTIN_RELEASES: list[dict[str, Any]] = [\n    {"version": "v3.9.9", "title": "安全护栏与性能优化", "date": "2026-12-16", "author": "系统内置", "items": [{"tag": "安全", "tone": "green", "text": "优化远端连接稳定性"}]},',
                 1,
             )
             with open(up_studio_py, "w", encoding="utf-8") as f:
                 f.write(src_txt)
             subprocess.run(["git", "-C", up_repo, "add", "core/studio_os.py"], check=True)
-            subprocess.run(["git", "-C", up_repo, "commit", "-m", "chore: simulated upstream v2.9.9"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", up_repo, "commit", "-m", "chore: simulated upstream v3.9.9"], check=True, capture_output=True)
 
             # 1) Check upstream detects update + personalization awareness
             sim_chk = _um.check_upstream_updates(fetch_remote=True, allow_llm=False, remote_override=up_repo, repo_dir=dn_repo, data_dir=dn_data)
-            assert sim_chk["has_update"] and sim_chk["upstream_version"] == "v2.9.9" and sim_chk["behind_count"] == 1
+            assert sim_chk["has_update"] and sim_chk["upstream_version"] == "v3.9.9" and sim_chk["behind_count"] == 1
             assert sim_chk["ai_evaluation"]["verdict"] == "recommend_direct"
             assert "老王改装车工作室" in sim_chk["ai_evaluation"]["external_ai_eval_prompt"]
 
@@ -821,7 +877,7 @@ def main() -> None:
             # 3) Clean worktree executes hot backup + ff-only upgrade preserving custom DB rows
             subprocess.run(["git", "-C", dn_repo, "checkout", "--", "README.md"], check=True)
             ok_exec = _um.execute_one_click_upgrade(auto_restart=False, remote_override=up_repo, repo_dir=dn_repo, data_dir=dn_data)
-            assert ok_exec["ok"] and ok_exec["new_version"] == "v2.9.9"
+            assert ok_exec["ok"] and ok_exec["new_version"] == "v3.9.9"
             assert os.path.isfile(ok_exec["sqlite_backup"])
             check_conn = _sq.connect(dn_db_path)
             try:

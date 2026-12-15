@@ -136,8 +136,14 @@ HOST=<服务器公网IP> DOMAIN=office.example.com bash scripts/deploy_remote.sh
 
 ---
 
+## 🧱 架构设计
+
+> 📘 完整分层架构、5 项核心原则与演进路线见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（一个干净内核按需挂载行业部门包，核心引擎通过 `role_key` 与团队章程完全解耦）。
+
+---
+
 <details>
-<summary>📜 版本演进（v1.0.0 → v2.8.0）</summary>
+<summary>📜 版本演进（v1.0.0 → v3.0.0）</summary>
 
 - **v2.8.0（2026-12-15）**：瑞驰同款自然同事对话 + 点阵工作流画布——聊天去机械感并支持气泡 Markdown 渲染；重构「🔀 成型工作流」为可缩放点阵画布视图（横/竖排切换、琥珀虚线 `↩ 打回微调` 循环箭头、点击节点详情抽屉、同源 SOP 在线编辑注入数字员工协议、与可追踪 `📋 业务流转单` 引擎）
 - **v2.7.0（2026-12-15）**：智能评估与防冲突一键升级——左侧栏与版本说明内新增「🔄 一键升级与 AI 评估中心」（含 GitHub 更新检测、阿台兼容性评估、`check_upstream_upgrade` MCP 工具、自动热备份 SQLite/JSON 与语法失败自动回滚重启），严密保护个性化设置且新预置不强塞现有左栏

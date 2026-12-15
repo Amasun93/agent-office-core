@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgentOffice Core · 数字员工协同工作台</title>
-  <link rel="stylesheet" href="/static/tokens.css?v=2.10.0" />
-  <link rel="stylesheet" href="/static/app.css?v=2.10.0" />
+  <link rel="stylesheet" href="/static/tokens.css?v=3.0.0" />
+  <link rel="stylesheet" href="/static/app.css?v=3.0.0" />
 </head>
 <body>
   <!-- 登录屏 -->
@@ -44,26 +44,25 @@
 
         <div id="coreNavGroup">
           <div class="nav-section-lbl">工作台核心</div>
-          <button class="nav-btn active" data-tab="home"><span class="nav-main"><span>✦</span><span class="nav-lbl">首页 · 对话中枢</span></span></button>
-          <button class="nav-btn" data-tab="chatroom"><span class="nav-main"><span>💬</span><span class="nav-lbl">消息与交接</span></span><span id="navUnreadBadge" class="nav-pill hidden">0</span></button>
-          <button class="nav-btn" data-tab="office"><span class="nav-main"><span>🏢</span><span class="nav-lbl">赛博办公室</span></span><span id="navEmpCntBadge" class="nav-pill num">4</span></button>
-          <button class="nav-btn" data-tab="workforce"><span class="nav-main"><span>🧬</span><span class="nav-lbl">团队能力与工作流</span></span><span id="navWfBadge" class="nav-pill num">7流程</span></button>
-          <button class="nav-btn" data-tab="plugins"><span class="nav-main"><span>🏬</span><span class="nav-lbl">部门市场</span></span><span id="navPluginsBadge" class="nav-pill">招人·配室</span></button>
+          <button class="nav-btn active" data-tab="home"><span class="nav-main"><span>✦</span><span class="nav-lbl">首页</span></span></button>
+          <button class="nav-btn" data-tab="chatroom"><span class="nav-main"><span>💬</span><span class="nav-lbl">消息</span></span><span id="navUnreadBadge" class="nav-pill hidden">0</span></button>
+          <button class="nav-btn" data-tab="work"><span class="nav-main"><span>📋</span><span class="nav-lbl">工作</span></span><span id="navWorkBadge" class="nav-pill badge-amber hidden">0</span></button>
+          <button class="nav-btn" data-tab="workforce"><span class="nav-main"><span>🧬</span><span class="nav-lbl">团队</span></span><span id="navWfBadge" class="nav-pill num">1流程</span></button>
+          <button class="nav-btn" data-tab="office"><span class="nav-main"><span>🏢</span><span class="nav-lbl">办公室</span></span><span id="navEmpCntBadge" class="nav-pill num">4</span></button>
         </div>
 
         <div class="nav-section-lbl" id="officeConfigHeader">办公室配置</div>
         <div id="pluginNavSlot"></div>
 
-        <div class="nav-section-lbl">系统与定制</div>
-        <button class="nav-btn" data-tab="byoa"><span class="nav-main"><span>🔌</span><span class="nav-lbl">MCP 与本机算力</span></span><span id="navByoaBadge" class="nav-pill">BYOA</span></button>
-        <button class="nav-btn" data-tab="settings"><span class="nav-main"><span>⚙️</span><span class="nav-lbl">系统与 AI 设置</span></span></button>
+        <div class="nav-section-lbl">系统</div>
+        <button class="nav-btn" data-tab="settings"><span class="nav-main"><span>⚙️</span><span class="nav-lbl">设置</span></span></button>
       </div>
 
       <div style="padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:4px;">
         <button id="openNavPrefsBtn" type="button" class="nav-btn" onclick="AOC.openNavPrefsModal()"><span class="nav-main"><span>🎛️</span><span class="nav-lbl">自定义菜单</span></span></button>
         <button id="openGuideBtn" type="button" class="nav-btn" onclick="AOC.openOnboardingWizard(1)"><span class="nav-main"><span>🧭</span><span class="nav-lbl">新手开箱向导</span></span></button>
         <button id="openUpgradeSideBtn" type="button" class="nav-btn" onclick="AOC.openUpgradeCenterModal()"><span class="nav-main"><span>🔄</span><span class="nav-lbl">检查更新 · 一键升级</span></span><span id="upgAvailBadge" class="nav-pill badge-green hidden">有新版</span></button>
-        <button id="openChangelogBtn" type="button" class="nav-btn" onclick="AOC.openChangelogModal()"><span class="nav-main"><span>🔖</span><span class="nav-lbl">版本 <span id="verSideTag">v2.10.0</span> · 更新说明</span></span><span id="verUnreadDot" class="ver-dot hidden"></span></button>
+        <button id="openChangelogBtn" type="button" class="nav-btn" onclick="AOC.openChangelogModal()"><span class="nav-main"><span>🔖</span><span class="nav-lbl">版本 <span id="verSideTag">v3.0.0</span> · 更新说明</span></span><span id="verUnreadDot" class="ver-dot hidden"></span></button>
         <button id="logoutBtn" type="button" class="nav-btn" style="color:var(--red);"><span class="nav-main"><span>↪</span><span class="nav-lbl">退出登录</span></span></button>
       </div>
     </aside>
@@ -180,12 +179,17 @@
               </button>
             </div>
 
+            <div id="homeWorkStrip" class="home-work-strip"></div>
+
             <div id="homeReplyWrap" class="hero-reply-wrap hidden">
               <div id="homeActionReceipts" class="hidden" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
               <div id="homeReplyCard" class="hero-reply-card hidden">
                 <div class="hero-reply-head">
                   <span id="homeReplyMeta" style="font-weight:600;color:var(--text-1);"></span>
-                  <button id="homeJumpChatBtn" type="button" class="btn btn-sm btn-tonal">去完整对话继续聊 →</button>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                    <button id="homeTrackWorkBtn" type="button" class="btn btn-sm btn-tonal hidden" onclick="AOC.trackHomeReplyAsWork()">📌 跟踪这件事</button>
+                    <button id="homeJumpChatBtn" type="button" class="btn btn-sm btn-tonal">去完整对话继续聊 →</button>
+                  </div>
                 </div>
                 <div id="homeReplyBox" class="hero-reply-body"></div>
               </div>
@@ -293,6 +297,11 @@
           </div>
         </section>
 
+        <!-- Tab: Unified Work Center -->
+        <section id="tab-work" class="tab-pane hidden">
+          <div id="workCenterRoot"></div>
+        </section>
+
         <!-- Tab: Cyber Office -->
         <section id="tab-office" class="tab-pane hidden">
           <div class="bento-card" style="margin-bottom:14px;">
@@ -336,11 +345,11 @@
             <div class="seg-group" id="wfSubSeg">
               <button type="button" class="seg-btn active" data-sub="capabilities">🧬 员工记忆与技能</button>
               <button type="button" class="seg-btn" data-sub="workflows">🔀 成型工作流</button>
+              <button type="button" class="seg-btn" data-sub="market">🏬 招人 · 开部门</button>
               <button type="button" class="seg-btn" data-sub="reviews">🌙 自动复盘与回执</button>
               <button type="button" class="seg-btn" data-sub="recruit">🧭 一句话招人</button>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.switchTab('plugins')">🏬 部门市场</button>
               <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openImportTemplateModal()">📥 导入员工卡</button>
             </div>
           </div>
@@ -351,6 +360,10 @@
 
           <div id="wfWorkflowsPane" class="hidden">
             <div id="workflowsRoot"></div>
+          </div>
+
+          <div id="wfMarketPane" class="hidden">
+            <div id="pluginMarketRoot"></div>
           </div>
 
           <div id="wfReviewsPane" class="hidden">
@@ -404,10 +417,8 @@
           </div>
         </section>
 
-        <!-- Tab: Built-in Plugin Market -->
-        <section id="tab-plugins" class="tab-pane hidden">
-          <div id="pluginMarketRoot"></div>
-        </section>
+        <!-- Tab: Alias placeholder (market mounted inside #tab-workforce) -->
+        <section id="tab-plugins" class="tab-pane hidden"></section>
 
         <!-- Tab: Dynamic Plugin Mount -->
         <section id="tab-plugin" class="tab-pane hidden">
@@ -458,6 +469,17 @@
               <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:10px;">
                 <button id="saveLlmCfgBtn" type="button" class="btn btn-primary">💾 保存 AI 密钥配置</button>
               </div>
+            </div>
+          </div>
+
+          <!-- 接入本机电脑算力 & MCP 钥匙 -->
+          <div class="bento-card" style="margin-bottom:14px;" id="settingsByoaCard">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:15.5px;">🔌 MCP 与本机算力 (BYOA)</strong>
+                <div class="muted" style="font-size:12.5px;margin-top:2px;">把家里 Mac mini 或办公室电脑接入工作室（0 云端扣费跑任务）、管理 MCP 分权钥匙与跨端文件投递箱。</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-primary" onclick="AOC.switchTab('byoa')">打开节点与密钥中心 →</button>
             </div>
           </div>
 
@@ -567,7 +589,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/pixel_office.js?v=2.10.0"></script>
-  <script src="/static/app.js?v=2.10.0"></script>
+  <script src="/static/pixel_office.js?v=3.0.0"></script>
+  <script src="/static/app.js?v=3.0.0"></script>
 </body>
 </html>
