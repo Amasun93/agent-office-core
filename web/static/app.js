@@ -121,9 +121,17 @@
       }
     });
 
-    // Home ask
-    document.getElementById('homeAskInput').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') sendHomeAsk(false);
+    // Home ask (Enter sends, Shift+Enter newline, auto-resize)
+    const homeInp = document.getElementById('homeAskInput');
+    homeInp.addEventListener('input', () => {
+      homeInp.style.height = 'auto';
+      homeInp.style.height = Math.min(160, Math.max(48, homeInp.scrollHeight)) + 'px';
+    });
+    homeInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendHomeAsk(false);
+      }
     });
     document.getElementById('homeAskBtn').addEventListener('click', () => sendHomeAsk(false));
     document.getElementById('homeRouteBtn').addEventListener('click', () => sendHomeAsk(true));
@@ -194,12 +202,14 @@
     state.user = authData.user;
     document.getElementById('loginView').classList.add('hidden');
     document.getElementById('appShell').classList.remove('hidden');
+    updateHeroTimeGreeting();
     document.getElementById('heroDisplayName').textContent = state.user.display_name || state.user.username;
     document.getElementById('topPresenceSelect').value = state.user.presence_status || 'office';
     const mcpEl = document.getElementById('mcpEndpointText');
     if (mcpEl) mcpEl.textContent = `POST ${location.origin}/mcp`;
 
     await loadAllMeta();
+    startHomeSloganTyping(false);
     if (
       state.settings.onboarding_completed !== '1' &&
       !state.wizardAutoShown &&
@@ -297,7 +307,10 @@
     const pObj = state.plugins.find((x) => x.id === pluginId);
     document.getElementById('topTabTitle').textContent = pObj ? `${pObj.icon} ${pObj.name}` : (titleMap[tab] || '工作台');
 
-    if (tab === 'chatroom') {
+    if (tab === 'home') {
+      updateHeroTimeGreeting();
+      startHomeSloganTyping(false);
+    } else if (tab === 'chatroom') {
       await loadRooms();
       await loadTickets();
     } else if (tab === 'office') {
@@ -462,7 +475,127 @@
     `).join('');
   }
 
+  /* ==================== Home Editorial Stage & Typewriter ==================== */
+  let _sloganRunId = 0;
+  let _sloganTimers = [];
+  let _sloganPlayed = false;
+
+  function updateHeroTimeGreeting() {
+    const el = document.getElementById('heroTimeGreet');
+    if (!el) return;
+    const hr = new Date().getHours();
+    el.textContent = hr < 11 ? '早上好' : (hr < 14 ? '中午好' : (hr < 19 ? '下午好' : '晚上好'));
+  }
+
+  function _clearSloganTimers() {
+    if (_sloganTimers.length) {
+      _sloganTimers.forEach((id) => clearTimeout(id));
+      _sloganTimers = [];
+    }
+  }
+
+  function _renderSloganHtml(textEl, ghostStr, chatStr, restStr) {
+    if (!textEl) return;
+    let html = '';
+    if (ghostStr) html += `<span class="hero-slogan-ghost">${esc(ghostStr)}</span>`;
+    if (chatStr) html += `<span class="hero-slogan-accent">${esc(chatStr)}</span>`;
+    if (restStr) html += `<span class="hero-slogan-rest">${esc(restStr)}</span>`;
+    textEl.innerHTML = html;
+  }
+
+  function _setCaretMode(caretEl, mode) {
+    if (!caretEl) return;
+    caretEl.classList.remove('is-typing', 'is-blinking', 'is-idle');
+    if (mode) caretEl.classList.add(mode);
+  }
+
+  function startHomeSloganTyping(forceReplay) {
+    const tabHome = document.getElementById('tab-home');
+    const textEl = document.getElementById('homeHeroSloganText');
+    const caretEl = document.getElementById('homeHeroSloganCaret');
+    if (!textEl || !caretEl || !tabHome || tabHome.classList.contains('hidden')) return;
+
+    const reduceMotion = typeof window !== 'undefined'
+      && window.matchMedia
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduceMotion) {
+      _clearSloganTimers();
+      _sloganPlayed = true;
+      _renderSloganHtml(textEl, '', 'Chat', ' is all you need.');
+      _setCaretMode(caretEl, 'is-idle');
+      return;
+    }
+
+    if (!forceReplay && _sloganPlayed) return;
+    _sloganPlayed = true;
+    const runId = ++_sloganRunId;
+    _clearSloganTimers();
+
+    const ghostWord = 'Attention';
+    const chatWord = 'Chat';
+    const restWords = ' is all you need.';
+    const ghostDelays = [46, 58, 50, 44, 54, 48, 60, 50, 52];
+    const chatDelays = [64, 58, 70, 62];
+    const schedule = (fn, delay) => {
+      const tid = setTimeout(() => { if (runId === _sloganRunId) fn(); }, delay);
+      _sloganTimers.push(tid);
+    };
+
+    _renderSloganHtml(textEl, '', '', '');
+    _setCaretMode(caretEl, 'is-blinking');
+    let t = 180;
+    for (let i = 1; i <= ghostWord.length; i++) {
+      const sub = ghostWord.slice(0, i);
+      schedule(() => { _setCaretMode(caretEl, 'is-typing'); _renderSloganHtml(textEl, sub, '', ''); }, t);
+      t += ghostDelays[i - 1] || 50;
+    }
+    schedule(() => _setCaretMode(caretEl, 'is-blinking'), t);
+    t += 440;
+    for (let i = ghostWord.length - 1; i >= 0; i--) {
+      const sub = ghostWord.slice(0, i);
+      schedule(() => { _setCaretMode(caretEl, 'is-typing'); _renderSloganHtml(textEl, sub, '', ''); }, t);
+      t += 24;
+    }
+    t += 120;
+    for (let i = 1; i <= chatWord.length; i++) {
+      const sub = chatWord.slice(0, i);
+      schedule(() => { _setCaretMode(caretEl, 'is-typing'); _renderSloganHtml(textEl, '', sub, ''); }, t);
+      t += chatDelays[i - 1] || 62;
+    }
+    t += 85;
+    for (let i = 1; i <= restWords.length; i++) {
+      const sub = restWords.slice(0, i);
+      const ch = restWords[i - 1];
+      if (ch === '.') t += 80;
+      schedule(() => { _setCaretMode(caretEl, 'is-typing'); _renderSloganHtml(textEl, '', chatWord, sub); }, t);
+      t += (ch === ' ' ? 50 : (40 + ((i * 7) % 14)));
+    }
+    schedule(() => _setCaretMode(caretEl, 'is-blinking'), t);
+    schedule(() => _setCaretMode(caretEl, 'is-idle'), t + 4200);
+  }
+
+  function replayHomeSloganTyping() {
+    startHomeSloganTyping(true);
+  }
+
+  function insertHomeAgent(alias) {
+    const inp = document.getElementById('homeAskInput');
+    if (!inp) return;
+    const cur = inp.value.trim();
+    if (!cur.includes(`@${alias}`)) {
+      inp.value = cur ? `@${alias} ${cur}` : `@${alias} `;
+    }
+    inp.focus();
+  }
+
   function renderHomeWidgets() {
+    const abEl = document.getElementById('homeAgentBar');
+    if (abEl) {
+      const activeCnt = state.employees.length;
+      const topEmps = state.employees.slice(0, 5);
+      abEl.innerHTML = `<span class="hero-standby-lbl"><span class="hero-standby-dot"></span><span class="num">${activeCnt}</span> 位同事待命</span>` +
+        topEmps.map((e) => `<button type="button" class="hero-agent-chip" onclick="AOC.insertHomeAgent('${esc(e.alias)}')">@${esc(e.alias)}</button>`).join('');
+    }
     const pEl = document.getElementById('homePluginsList');
     if (pEl) {
       const enabled = state.plugins.filter((p) => p.enabled);
@@ -494,32 +627,52 @@
     const inp = document.getElementById('homeAskInput');
     const text = inp.value.trim();
     if (!text) return;
+    const wrap = document.getElementById('homeReplyWrap');
+    const card = document.getElementById('homeReplyCard');
+    const meta = document.getElementById('homeReplyMeta');
+    const jumpBtn = document.getElementById('homeJumpChatBtn');
     const box = document.getElementById('homeReplyBox');
     const recBox = document.getElementById('homeActionReceipts');
-    box.classList.remove('hidden');
+    const sendBtn = document.getElementById('homeAskBtn');
+
+    wrap.classList.remove('hidden');
+    card.classList.remove('hidden');
     recBox.classList.add('hidden');
     recBox.innerHTML = '';
-    box.textContent = '正在处理你的要求...';
+    meta.textContent = '正在分析与交代中...';
+    box.textContent = '';
+    if (sendBtn) sendBtn.disabled = true;
 
     let targetEmp = state.employees.find((e) => e.alias === '阿秘') || state.employees[0];
-    if (autoRoute) {
+    const mentionMatched = state.employees.find((e) => text.includes(`@${e.alias}`));
+    if (mentionMatched) {
+      targetEmp = mentionMatched;
+    } else if (autoRoute) {
       const rr = await api('/api/workforce/route', { method: 'POST', body: { task: text } });
       if (rr.ok && rr.employee) targetEmp = rr.employee;
     }
     if (!targetEmp) {
+      if (sendBtn) sendBtn.disabled = false;
       box.textContent = '暂无可用数字员工';
       return;
     }
     const roomId = `dm:${state.user.username}:${targetEmp.id}`;
     const res = await api('/api/im/send', { method: 'POST', body: { room_id: roomId, content: text } });
+    if (sendBtn) sendBtn.disabled = false;
     if (!res.ok) {
+      meta.textContent = '未能完成处理';
       box.textContent = res.error || '发送失败';
       return;
     }
     inp.value = '';
+    inp.style.height = '48px';
     if (res.action_receipts && res.action_receipts.length) {
       recBox.innerHTML = renderReceiptPillsHtml(res.action_receipts);
       recBox.classList.remove('hidden');
+    }
+    meta.textContent = `${targetEmp.badge_icon || ''} ${targetEmp.alias} · ${targetEmp.title}`;
+    if (jumpBtn) {
+      jumpBtn.onclick = () => openDmWith(targetEmp.id);
     }
     const reply = (res.replies && res.replies[0]) ? res.replies[0].content : '已收到';
     box.textContent = reply;
@@ -527,7 +680,8 @@
   }
 
   function quickHomeAsk(q) {
-    document.getElementById('homeAskInput').value = q;
+    const inp = document.getElementById('homeAskInput');
+    inp.value = q;
     sendHomeAsk(false);
   }
 
@@ -1724,6 +1878,8 @@
   window.AOC = {
     switchTab,
     quickHomeAsk,
+    replayHomeSloganTyping,
+    insertHomeAgent,
     insertMention,
     saveMsgRule,
     actTicket,

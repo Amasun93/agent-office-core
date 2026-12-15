@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-Hans">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgentOffice Core · 数字员工协同工作台</title>
-  <link rel="stylesheet" href="/static/tokens.css?v=2.0.0" />
-  <link rel="stylesheet" href="/static/app.css?v=2.0.0" />
+  <link rel="stylesheet" href="/static/tokens.css?v=2.1.0" />
+  <link rel="stylesheet" href="/static/app.css?v=2.1.0" />
 </head>
 <body>
   <!-- 登录屏 -->
@@ -96,6 +96,87 @@
 
         <!-- Tab: Home -->
         <section id="tab-home" class="tab-pane">
+          <div class="hero-stage">
+            <div class="hero-top-meta">
+              <h1 class="hero-title"><span id="heroTimeGreet">你好</span>，<span id="heroDisplayName">工作室主理人</span></h1>
+              <div class="hero-slogan-wrap" id="homeHeroSloganWrap" title="点击重播打字动效" onclick="AOC.replayHomeSloganTyping()" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();AOC.replayHomeSloganTyping();}">
+                <span class="hero-slogan-text" id="homeHeroSloganText" aria-label="Chat is all you need."><span class="hero-slogan-accent">Chat</span><span class="hero-slogan-rest"> is all you need.</span></span><span class="hero-slogan-caret is-idle" id="homeHeroSloganCaret" aria-hidden="true"></span>
+              </div>
+              <p class="hero-sub">不用填复杂表单，打字或语音转文字交代一句，数字团队自动分诊并替你落库办妥</p>
+            </div>
+
+            <div class="hero-composer">
+              <textarea id="homeAskInput" class="hero-composer-input" rows="2" placeholder="直接交代想做的事：记日程、记一笔开销、开插件、找阿鸿写鸿蒙代码，或 @某位同事..."></textarea>
+              <div class="hero-composer-foot">
+                <div id="homeAgentBar" class="hero-agent-bar">
+                  <span class="hero-standby-lbl"><span class="hero-standby-dot"></span>待命团队</span>
+                </div>
+                <div class="hero-composer-actions">
+                  <button id="homeRouteBtn" type="button" class="hero-btn-ghost" title="自动识别应该交给哪位专职同事">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <circle cx="12" cy="12" r="9" fill="currentColor" opacity="0.18"/>
+                      <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.75"/>
+                      <polygon points="15.5,8.5 13.4,13.4 8.5,15.5 10.6,10.6" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" fill="currentColor" fill-opacity="0.22"/>
+                    </svg>
+                    <span>自动找专人</span>
+                  </button>
+                  <button id="homeAskBtn" type="button" class="hero-btn-send">
+                    <span>交代执行</span>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <circle cx="12" cy="12" r="9" fill="#FFFFFF" opacity="0.22"/>
+                      <path d="M12 16V8M12 8L8.5 11.5M12 8L15.5 11.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="hero-pills">
+              <button type="button" class="hero-pill" onclick="AOC.quickHomeAsk('帮我梳理今天的工作优先级，给一句下一步建议')">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <rect x="4" y="4" width="16" height="16" rx="4" fill="currentColor" opacity="0.16"/>
+                  <path d="M8 9h8M8 13h6M8 17h4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+                </svg>
+                <span>今日重点梳理</span>
+              </button>
+              <button type="button" class="hero-pill" onclick="AOC.quickHomeAsk('明天下午3点提醒我和客户核对样品方案')">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <rect x="4" y="5" width="16" height="15" rx="3" fill="currentColor" opacity="0.16"/>
+                  <rect x="4" y="5" width="16" height="15" rx="3" stroke="currentColor" stroke-width="1.75"/>
+                  <path d="M8 3v4M16 3v4M4 10h16" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+                </svg>
+                <span>一句话记日程</span>
+              </button>
+              <button type="button" class="hero-pill" onclick="AOC.quickHomeAsk('记一笔买打印耗材花了 98 元')">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" fill="currentColor" opacity="0.16"/>
+                  <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.75"/>
+                  <path d="M9.5 9.5L12 12l2.5-2.5M9 13h6M9 15.5h6M12 12v5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span>记一笔耗材 98 元</span>
+              </button>
+              <button type="button" class="hero-pill" onclick="AOC.quickHomeAsk('打开 AI 邮箱助手')">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="14" rx="3" fill="currentColor" opacity="0.16"/>
+                  <rect x="3" y="5" width="18" height="14" rx="3" stroke="currentColor" stroke-width="1.75"/>
+                  <path d="M4 7l8 6 8-6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span>打开 AI 邮箱助手</span>
+              </button>
+            </div>
+
+            <div id="homeReplyWrap" class="hero-reply-wrap hidden">
+              <div id="homeActionReceipts" class="hidden" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+              <div id="homeReplyCard" class="hero-reply-card hidden">
+                <div class="hero-reply-head">
+                  <span id="homeReplyMeta" style="font-weight:600;color:var(--text-1);"></span>
+                  <button id="homeJumpChatBtn" type="button" class="btn btn-sm btn-tonal">去完整对话继续聊 →</button>
+                </div>
+                <div id="homeReplyBox" class="hero-reply-body"></div>
+              </div>
+            </div>
+          </div>
+
           <div id="homeOnboardingCard" class="bento-card hidden" style="margin-bottom:16px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
               <div>
@@ -109,24 +190,6 @@
             </div>
             <div class="ob-bar-track"><div id="obBarFill" class="ob-bar-fill" style="width:0%;"></div></div>
             <div id="obStepPills" class="ob-pills-grid"></div>
-          </div>
-
-          <div class="hero-card">
-            <h1 class="hero-title">你好，<span id="heroDisplayName">工作室主理人</span></h1>
-            <div class="hero-slogan">Chat is all you need · 不用填复杂表单，直接打字或语音输入交代就行</div>
-            <div class="hero-ask-bar">
-              <input id="homeAskInput" placeholder="直接说想做的事：记日程、记一笔开销、开插件、找阿鸿写鸿蒙代码、或问阿秘今天重点..." />
-              <button id="homeRouteBtn" type="button" class="btn btn-tonal btn-sm">自动找专人</button>
-              <button id="homeAskBtn" type="button" class="btn btn-primary btn-sm">发送给阿秘</button>
-            </div>
-            <div class="quick-pills">
-              <button type="button" class="quick-pill" onclick="AOC.quickHomeAsk('帮我梳理今天的工作优先级，给一句下一步建议')">📋 今日重点梳理</button>
-              <button type="button" class="quick-pill" onclick="AOC.quickHomeAsk('明天下午3点提醒我和客户核对样品方案')">📅 一句话记日程</button>
-              <button type="button" class="quick-pill" onclick="AOC.quickHomeAsk('记一笔买打印耗材花了 98 元')">💰 一句话记一笔账</button>
-              <button type="button" class="quick-pill" onclick="AOC.quickHomeAsk('打开 AI 邮箱助手')">🧩 一句话开插件</button>
-            </div>
-            <div id="homeActionReceipts" class="hidden" style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;"></div>
-            <div id="homeReplyBox" class="hidden" style="margin-top:12px;padding:14px 16px;border-radius:14px;background:#FAFAFC;border:1px solid var(--hairline);white-space:pre-wrap;font-size:13.5px;line-height:1.6;"></div>
           </div>
 
           <div class="bento-grid-4">
@@ -414,7 +477,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/pixel_office.js?v=2.0.0"></script>
-  <script src="/static/app.js?v=2.0.0"></script>
+  <script src="/static/pixel_office.js?v=2.1.0"></script>
+  <script src="/static/app.js?v=2.1.0"></script>
 </body>
 </html>

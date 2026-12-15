@@ -29,6 +29,7 @@
   --radius-lg: 18px;
   --radius-md: 12px;
   --radius-sm: 8px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 * {
@@ -67,8 +68,9 @@ html, body {
   white-space: nowrap;
   flex-shrink: 0;
   text-decoration: none;
-  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  transition: background-color 0.16s var(--ease-out), border-color 0.16s var(--ease-out), opacity 0.16s var(--ease-out), transform 0.14s var(--ease-out);
 }
+.btn:active:not(:disabled) { transform: scale(0.97); }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .btn-sm { height: 30px; padding: 0 11px; font-size: 12.5px; border-radius: 8px; }
 .btn-primary { background: var(--accent); color: #fff; }
