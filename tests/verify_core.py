@@ -381,9 +381,9 @@ def main() -> None:
         assert st == 200 and bkp["ok"] and "mcp_token" not in json.dumps(bkp) and "password_hash" not in json.dumps(bkp)
         print("[PASS] DSM Studio OS (Dual Changelog, Wish Workshop, Ctrl+K Search, Safe Backup) OK")
 
-        # v2.4.0 / v2.5.0 / v2.6.0 / v2.7.0 / v2.8.0 / v2.9.0 Checks
+        # v2.4.0 / v2.5.0 / v2.6.0 / v2.7.0 / v2.8.0 / v2.9.0 / v2.9.1 Checks
         st, hlth = c.req("GET", "/api/health")
-        assert st == 200 and hlth["version"] == "2.9.0", f"Expected v2.9.0, got {hlth}"
+        assert st == 200 and hlth["version"] == "2.9.1", f"Expected v2.9.1, got {hlth}"
 
         st, sc1 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "周五下午2点安排车贴打样测试"})
         assert st == 200 and sc1["ok"] and "[📋 阿秘（秦秘）日程秘书]" in sc1["reply"]
@@ -524,7 +524,26 @@ def main() -> None:
         assert st_rev == 401
         print("[PASS] Scoped MCP Sub-Keys, Permission Enforcement, Audit Logs & Revoke OK")
 
-        # BYOA Node Registration + Worker Pull + High-Risk Gate + Offline Failover
+        # BYOA Node Registration + Worker Pull + High-Risk Gate + Offline Failover + v2.9.1 Detect & Script Delivery
+        det_res = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "scripts", "byoa_agent.py"), "--detect"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        det_json = json.loads(det_res.stdout)
+        assert det_json["ok"] is True and "recommended_runner" in det_json
+
+        # Unauthenticated /api/byoa/script must return 401; Bearer token must return script source
+        try:
+            urllib.request.urlopen(f"{BASE_URL}/api/byoa/script", timeout=5)
+            raise AssertionError("Unauthenticated /api/byoa/script unexpectedly succeeded")
+        except urllib.error.HTTPError as e:
+            assert e.code == 401
+        scr_req = urllib.request.Request(f"{BASE_URL}/api/byoa/script", headers={"Authorization": f"Bearer {mcp_tok}"})
+        with urllib.request.urlopen(scr_req, timeout=5) as sr:
+            assert sr.status == 200 and "detect_local_runners" in sr.read().decode("utf-8")
+
         byoa_cmd_base = [
             sys.executable, os.path.join(ROOT, "scripts", "byoa_agent.py"),
             "--server", BASE_URL, "--token", mcp_tok, "--device-id", "test-mac", "--name", "测试MacMini",
@@ -537,6 +556,7 @@ def main() -> None:
         subprocess.run(byoa_cmd_base, check=True, capture_output=True, text=True)
         st_bov, bov = c.req("GET", "/api/byoa/overview")
         assert st_bov == 200 and any(x["device_id"] == "test-mac" and x["online"] for x in bov["devices"])
+        assert "/api/byoa/script" in bov.get("byoa_ai_setup_prompt", "") and mcp_tok in bov.get("byoa_ai_setup_prompt", "")
         done_dp = next(x for x in bov["dispatches"] if x["id"] == d1["dispatch"]["id"])
         assert done_dp["status"] == "done" and "测试MacMini" in done_dp["output_text"]
 
@@ -593,7 +613,7 @@ def main() -> None:
 
         # v2.7.0 Checks: Upgrade Status, Read-Only MCP Upgrade Assessment & Isolated Git One-Click Upgrade + Conflict Protection
         st_us, us_res = c.req("GET", "/api/upgrade/status")
-        assert st_us == 200 and us_res["app_version"] == "v2.9.0" and us_res["personalizations"]["user_memories_count"] >= 1
+        assert st_us == 200 and us_res["app_version"] == "v2.9.1" and us_res["personalizations"]["user_memories_count"] >= 1
         st_mc, mc_res = c.req(
             "POST",
             "/mcp",

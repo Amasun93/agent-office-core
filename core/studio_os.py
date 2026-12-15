@@ -13,9 +13,19 @@ from typing import Any
 
 from core.db import BASE_DIR, now_str
 
-APP_VERSION = "2.9.0"
+APP_VERSION = "2.9.1"
 
 BUILTIN_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v2.9.1",
+        "title": "BYOA 本机算力升级：未配置一键复制给 AI 自动接入 + 多 CLI 引擎支持",
+        "date": "2026-12-15",
+        "author": "系统内置",
+        "items": [
+            {"tag": "BYOA", "tone": "blue", "text": "在「🔌 MCP 与本机算力」未绑定节点时新增「🤖 一键复制给我的 AI，让 AI 帮我配好 BYOA」卡片，并开放带鉴权的 /api/byoa/script 脚本直下接口"},
+            {"tag": "引擎", "tone": "green", "text": "升级 scripts/byoa_agent.py：新增 --detect 本地环境体检与原生 codex / claude / vecli / ollama / openai_env 多模式调度，修复多参数自定义命令行解析"},
+        ],
+    },
     {
         "version": "v2.9.0",
         "title": "AI 密钥账户余额自动查询、多平台额度看板与低余额预警",

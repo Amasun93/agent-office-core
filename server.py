@@ -676,6 +676,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
         host = str(self.headers.get("Host") or "127.0.0.1:3100").strip()
         scheme = "https" if self._is_https_request() else "http"
         mcp_url = f"{scheme}://{host}/mcp"
+        byoa_script_url = f"{scheme}://{host}/api/byoa/script"
         mcp_token = iam_collab.ensure_user_mcp_token(conn, username)
         allow_local = db.get_setting(conn, "mcp_allow_local_notoken", "1") == "1"
         cfg_obj = {
@@ -695,13 +696,30 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             f"3. 如需把这台电脑绑定为 24 小时可跨端派活的 BYOA 算力节点，请运行：\n"
             f"`python scripts/byoa_agent.py --server {scheme}://{host} --token {mcp_token} --device-id home-pc --name 我的主力电脑`"
         )
+        byoa_ai_setup_prompt = (
+            f"请帮我把这台电脑接入我的数字工作室「BYOA 本机算力中心」({scheme}://{host})，让我手机或外网随时能给这台电脑派活：\n\n"
+            f"1. 先检查当前目录是否已有 `scripts/byoa_agent.py`；如果没有，请执行以下命令从我的工作台安全下载最新节点脚本：\n"
+            f"   curl -fsSL -H \"Authorization: Bearer {mcp_token}\" \"{byoa_script_url}\" -o byoa_agent.py\n"
+            f"2. 运行本机环境体检（查看这台电脑装了哪些可直接执行任务的 AI 引擎）：\n"
+            f"   python3 byoa_agent.py --detect  （Windows 若无 python3 请改用 python）\n"
+            f"3. 按体检结果帮我选最合适的运行模式并解释给我听：\n"
+            f"   - 若有 `codex` / `claude` / `vecli` CLI，可直接使用订阅或 Coding Plan 额度，传 `--runner codex` / `claude` / `vecli`（或默认 `auto`）；\n"
+            f"   - 若是 Mac mini 等本机已开启 Ollama，传 `--runner ollama` 走本地免费算力；\n"
+            f"   - 若只有国产大模型 API Key，可设置环境变量 `BYOA_LLM_BASE_URL` 与 `BYOA_LLM_API_KEY` 后走 `--runner openai_env`；\n"
+            f"   - 注意：普通豆包网页版/App 没有命令行接口，不支持无头拉取执行；如要走字节系推荐改用火山方舟 Coding Plan（`vecli`/`codex`）或搭配 TRAE CN 接 MCP；仅看本机目录/文件回执也可直接用 `--runner builtin`。\n"
+            f"4. 先跑一次单次自检验证连通：`python3 byoa_agent.py --server {scheme}://{host} --token {mcp_token} --device-id my-computer --name 我的电脑 --workspace . --once`\n"
+            f"5. 确认工作台显示绿灯在线后，再询问我是否需要帮我设成后台常驻或开机自启（Mac 用 launchd / 后台 nohup，Windows 用计划任务）。\n\n"
+            f"（附：如你的 AI 客户端支持 MCP，也可顺手接入工作台：\n{json.dumps(cfg_obj, ensure_ascii=False, indent=2)}）"
+        )
         return {
             "ok": True,
             "mcp_url": mcp_url,
+            "byoa_script_url": byoa_script_url,
             "mcp_token": mcp_token,
             "allow_local_notoken": allow_local,
             "config_json": json.dumps(cfg_obj, ensure_ascii=False, indent=2),
             "ai_setup_prompt": ai_setup_prompt,
+            "byoa_ai_setup_prompt": byoa_ai_setup_prompt,
             "doctor_cmd": f"python scripts/doctor.py --url {scheme}://{host} --mcp-token {mcp_token}",
             "byoa_cmd": f"python scripts/byoa_agent.py --server {scheme}://{host} --token {mcp_token} --device-id my-computer --name 我的电脑",
         }
@@ -772,6 +790,17 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             tok = str((query.get("token") or [""])[0] or self.headers.get("X-Hook-Token") or "").strip()
             st, res = sched_mod.handle_public_webhook(tok, body)
             return self._send_json(st, res)
+
+        if path == "/api/byoa/script":
+            actor = self._require_byoa_actor(query)
+            if not actor:
+                return
+            script_path = os.path.join(BASE_DIR, "scripts", "byoa_agent.py")
+            if not os.path.isfile(script_path):
+                return self._send_json(404, {"ok": False, "error": "byoa_agent.py 不存在"})
+            with open(script_path, "rb") as sf:
+                raw_script = sf.read()
+            return self._send_bytes(200, raw_script, "text/x-python; charset=utf-8")
 
         user = self._require_auth()
         if not user:
@@ -917,8 +946,10 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                             "dispatches": byoa_dispatch.list_dispatches(conn, limit=40),
                             "strategy": byoa_dispatch.get_engine_strategy(conn),
                             "byoa_cmd": info["byoa_cmd"],
+                            "byoa_script_url": info["byoa_script_url"],
                             "mcp_token": info["mcp_token"],
                             "ai_setup_prompt": info["ai_setup_prompt"],
+                            "byoa_ai_setup_prompt": info["byoa_ai_setup_prompt"],
                         },
                     )
                 finally:
@@ -1362,6 +1393,17 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             tok = str((query.get("token") or [""])[0] or self.headers.get("X-Hook-Token") or "").strip()
             st, res = sched_mod.handle_public_webhook(tok, body)
             return self._send_json(st, res)
+
+        if path == "/api/byoa/script":
+            actor = self._require_byoa_actor(query)
+            if not actor:
+                return
+            script_path = os.path.join(BASE_DIR, "scripts", "byoa_agent.py")
+            if not os.path.isfile(script_path):
+                return self._send_json(404, {"ok": False, "error": "byoa_agent.py 不存在"})
+            with open(script_path, "rb") as sf:
+                raw_script = sf.read()
+            return self._send_bytes(200, raw_script, "text/x-python; charset=utf-8")
 
         user = self._require_auth()
         if not user:
@@ -2195,6 +2237,17 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             tok = str((query.get("token") or [""])[0] or self.headers.get("X-Hook-Token") or "").strip()
             st, res = sched_mod.handle_public_webhook(tok, body)
             return self._send_json(st, res)
+
+        if path == "/api/byoa/script":
+            actor = self._require_byoa_actor(query)
+            if not actor:
+                return
+            script_path = os.path.join(BASE_DIR, "scripts", "byoa_agent.py")
+            if not os.path.isfile(script_path):
+                return self._send_json(404, {"ok": False, "error": "byoa_agent.py 不存在"})
+            with open(script_path, "rb") as sf:
+                raw_script = sf.read()
+            return self._send_bytes(200, raw_script, "text/x-python; charset=utf-8")
 
         user = self._require_auth()
         if not user:

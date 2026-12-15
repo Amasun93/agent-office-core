@@ -31,10 +31,11 @@
     capEmpId: '',
     capData: null,
     _recEmpId: '',
-    appVersion: 'v2.9.0',
-    latestVersion: 'v2.9.0',
+    appVersion: 'v2.9.1',
+    latestVersion: 'v2.9.1',
     llmConfig: null,
     llmBalances: null,
+    byoaOverview: null,
     officeSnap: null,
     officeStage: null,
     currentTab: 'home',
@@ -374,7 +375,7 @@
       state.officeTree = boot.office_tree || [];
       state.workflows = boot.workflows || [];
       state.workflowRuns = boot.workflow_runs || [];
-      state.appVersion = boot.app_version || 'v2.9.0';
+      state.appVersion = boot.app_version || 'v2.9.1';
       state.latestVersion = boot.latest_version || state.appVersion;
       state.publicDefaultPwdRisk = !!boot.public_default_pwd_risk;
       state.officeSnap = boot.office || null;
@@ -4063,6 +4064,7 @@
       api('/api/mcp/overview'),
       api('/api/inbox/items'),
     ]);
+    state.byoaOverview = byoaRes;
     const devs = (byoaRes && byoaRes.devices) || [];
     const disps = (byoaRes && byoaRes.dispatches) || [];
     const strategy = (byoaRes && byoaRes.strategy) || 'byoa_first';
@@ -4104,6 +4106,7 @@
               <strong style="font-size:15px;">💻 已绑定电脑节点</strong>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.renderByoaHub()">刷新心跳</button>
+                <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.copyByoaAiPrompt()">🤖 复制给 AI 帮我配</button>
                 <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openBindByoaModal()">+ 绑定家里/办公室电脑</button>
               </div>
             </div>
@@ -4129,10 +4132,23 @@
                 </div>
                 <div class="muted" style="font-size:11.5px;margin-top:4px;">
                   系统：${esc(d.os_info || '未知')} · 归属：${esc(d.owner_username)} · 最近心跳：${esc(d.last_heartbeat_at || '从未连接')}
+                  ${(d.capabilities && d.capabilities.length) ? ` · 引擎：<code>${esc(d.capabilities.join(', '))}</code>` : ''}
                 </div>
                 ${d.workspace_path ? `<div class="muted" style="font-size:11px;margin-top:2px;word-break:break-all;">工作区：<code>${esc(d.workspace_path)}</code></div>` : ''}
               </div>
-            `).join('') : '<div class="empty" style="padding:20px;">还没有在线电脑节点，点右上「+ 绑定家里/办公室电脑」拿一条连接命令即可接入。</div>'}
+            `).join('') : `
+              <div style="padding:14px 16px;border-radius:12px;background:linear-gradient(180deg, rgba(0,113,227,0.04) 0%, #f8fafc 100%);border:1px dashed rgba(0,113,227,0.35);">
+                <div style="font-weight:700;font-size:14px;color:var(--text-1);">🚀 还没接入 BYOA？一键复制给你的 AI，让它全自动帮你配好</div>
+                <p class="muted" style="font-size:12px;margin:6px 0 10px;line-height:1.55;">
+                  电脑装有 <strong>Codex / Claude Code / Antigravity / veCLI</strong> 命令行，或 Mac mini 跑了 <strong>Ollama</strong>，即可 0 云端加费远程干活；<br/>
+                  若平时只用 <strong>豆包网页/App</strong>（暂不支持命令行接口），推荐让朋友用 <strong>火山方舟 Coding Plan / API Key</strong> 或 <strong>TRAE CN 接 MCP</strong>，无节点时也会自动走云端大模型兜底。
+                </p>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-primary" onclick="AOC.copyByoaAiPrompt()">🤖 一键复制给我的 AI 自动配置 BYOA</button>
+                  <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openBindByoaModal()">查看完整指令 / 手动命令</button>
+                </div>
+              </div>
+            `}
           </div>
 
           <div class="bento-card">
@@ -4323,19 +4339,61 @@
     });
   }
 
+  async function copyByoaAiPrompt() {
+    let promptTxt = state.byoaOverview && state.byoaOverview.byoa_ai_setup_prompt;
+    if (!promptTxt) {
+      const res = await api('/api/byoa/overview').catch(() => null);
+      if (res && res.ok) {
+        state.byoaOverview = res;
+        promptTxt = res.byoa_ai_setup_prompt;
+      }
+    }
+    if (!promptTxt) return toast('暂未获取到 BYOA 配置指令');
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(promptTxt).catch(() => {});
+    }
+    toast('已复制 BYOA 自动配置指令！直接粘贴发给你的电脑 AI 即可');
+  }
+
   function openBindByoaModal() {
     api('/api/byoa/overview').then((res) => {
+      state.byoaOverview = res;
+      const aiPrompt = (res && res.byoa_ai_setup_prompt) || '';
+      const scriptUrl = (res && res.byoa_script_url) || `${location.origin}/api/byoa/script`;
+      const tok = (res && res.mcp_token) || '';
       const cmd = (res && res.byoa_cmd) || 'python scripts/byoa_agent.py --server ... --token ... --device-id home-macmini';
+      const downloadCmd = `curl -fsSL -H "Authorization: Bearer ${tok}" "${scriptUrl}" -o byoa_agent.py`;
       openModal(`
-        <h3 style="margin:0 0 6px;">💻 绑定我的电脑为 BYOA 算力节点</h3>
-        <p class="muted" style="font-size:12.5px;margin:0 0 12px;">无需路由器做端口映射！在家里 Mac mini 或办公室 Windows 上运行下面这一句，它会自动通过加密长轮询向工作台报到并拉取任务。</p>
-        <div style="margin-bottom:12px;">
-          <label class="muted" style="font-size:11.5px;">在目标电脑仓库目录下运行：</label>
-          <textarea id="byoaBindCmdBox" class="textarea" rows="3" readonly style="font-family:var(--font-mono);font-size:11.5px;background:var(--bg);">${esc(cmd)}</textarea>
-          <div style="display:flex;justify-content:flex-end;margin-top:6px;">
-            <button type="button" class="btn btn-sm btn-primary" onclick="AOC.copyDeployPrompt('byoaBindCmdBox')">复制启动命令</button>
+        <h3 style="margin:0 0 6px;">💻 绑定家里 / 办公室电脑为 BYOA 算力节点</h3>
+        <p class="muted" style="font-size:12.5px;margin:0 0 12px;">无需路由器做端口映射！把第 1 步指令发给电脑上的 AI（Codex / Antigravity / Claude / TRAE CN / Cursor），它会自己下载节点脚本、做环境体检并帮你接入。</p>
+
+        <div style="padding:12px 14px;border-radius:12px;background:rgba(0,113,227,0.04);border:1px solid rgba(0,113,227,0.22);margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+            <strong style="font-size:13.5px;">🤖 方式一：一键复制给你的 AI 自动帮你配（最省心）</strong>
+            <button type="button" class="btn btn-sm btn-primary" onclick="AOC.copyDeployPrompt('byoaAiBindBox')">🤖 一键复制给 AI</button>
           </div>
+          <textarea id="byoaAiBindBox" class="textarea" rows="7" readonly style="font-family:var(--font-mono);font-size:11.5px;background:#fff;">${esc(aiPrompt)}</textarea>
+          <div class="muted" style="font-size:11.5px;margin-top:6px;">提示：支持 CLI（<code>codex</code> / <code>claude</code> / <code>vecli</code>）、Mac mini <code>Ollama</code> 或环境变量 API；普通豆包网页/App 无命令行接口，可改用 TRAE CN 接 MCP 或云端大模型兜底。</div>
         </div>
+
+        <details style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);margin-bottom:12px;">
+          <summary class="muted" style="cursor:pointer;font-size:12.5px;font-weight:600;">🛠️ 方式二：自己动手在终端运行命令（开发者向）</summary>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+            <div>
+              <label class="muted" style="font-size:11.5px;">① 若目标电脑还没克隆仓库，先拉取单文件节点脚本：</label>
+              <textarea id="byoaCurlBox" class="textarea" rows="2" readonly style="font-family:var(--font-mono);font-size:11.5px;background:#fff;">${esc(downloadCmd)}</textarea>
+            </div>
+            <div>
+              <label class="muted" style="font-size:11.5px;">② 启动长轮询连接（支持 --detect 体检与 --runner auto/codex/claude/vecli/ollama/openai_env/builtin）：</label>
+              <textarea id="byoaBindCmdBox" class="textarea" rows="3" readonly style="font-family:var(--font-mono);font-size:11.5px;background:#fff;">${esc(cmd)}</textarea>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:6px;">
+              <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.copyDeployPrompt('byoaCurlBox')">复制下载命令</button>
+              <button type="button" class="btn btn-sm btn-primary" onclick="AOC.copyDeployPrompt('byoaBindCmdBox')">复制启动命令</button>
+            </div>
+          </div>
+        </details>
+
         <div style="display:flex;justify-content:flex-end;">
           <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">关闭</button>
         </div>
@@ -5249,6 +5307,7 @@
     forkOfficialPlugin,
     setByoaSub,
     renderByoaHub,
+    copyByoaAiPrompt,
     openBindByoaModal,
     saveByoaStrategy,
     decideByoaDispatch,
