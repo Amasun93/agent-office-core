@@ -298,6 +298,8 @@
       const seenVer = localStorage.getItem('aoc_seen_ver') || '';
       const dotEl = document.getElementById('verUnreadDot');
       if (dotEl) dotEl.classList.toggle('hidden', seenVer === state.latestVersion);
+      const upgBadge = document.getElementById('upgAvailBadge');
+      if (upgBadge) upgBadge.classList.toggle('hidden', !boot.has_upstream_update);
 
       document.getElementById('kpiEmpCount').textContent = String(state.employees.length);
       document.getElementById('kpiTicketCount').textContent = String((boot.office && boot.office.stats && boot.office.stats.awaiting_tickets) || 0);
@@ -2066,7 +2068,10 @@
           <h3 style="margin:0;font-size:17px;">🔖 版本说明与工作室自进化日志</h3>
           <div class="muted" style="font-size:12px;margin-top:2px;">仅由系统与 AI 自动维护——每次开张新部门、加技能、调工作流或升级改版都会自动记在这里</div>
         </div>
-        <span class="badge-soft badge-blue">${esc(latest)}</span>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openUpgradeCenterModal()">🔄 检查更新 / 一键升级</button>
+          <span class="badge-soft badge-blue">${esc(latest)}</span>
+        </div>
       </div>
       <div style="display:flex;flex-direction:column;gap:10px;max-height:440px;overflow-y:auto;">
         ${entries.map((ver, idx) => `
@@ -3634,50 +3639,245 @@
     loadUsersCollabCard();
   }
 
-  async function openUpgradeCenterModal() {
-    openModal('<div class="muted" style="padding:20px;text-align:center;">正在扫描代码仓状态与自定义插件分层...</div>');
-    const st = await api('/api/upgrade/status');
-    if (!st.ok) return toast('读取升级状态失败');
+  function _renderUpgradeModalContent(st, checkData) {
+    const pers = (checkData && checkData.personalizations) || st.personalizations || {};
     const official = st.official_modules || [];
     const overridden = st.overridden_modules || [];
     const customAddons = st.custom_addon_modules || [];
     const zeroCode = st.zero_code_modules || [];
-    openModal(`
+    const backups = st.backups || [];
+    const proxyUrl = st.upgrade_proxy_url || '';
+
+    const hasCheck = !!(checkData && checkData.ai_evaluation);
+    const ev = hasCheck ? checkData.ai_evaluation : null;
+    const hasUpdate = hasCheck ? !!checkData.has_update : !!(st.cached_check && st.cached_check.has_update);
+    const localVer = (checkData && checkData.local_version) || st.app_version || state.appVersion;
+    const upgVer = (checkData && checkData.upstream_version) || (st.cached_check && st.cached_check.upstream_version) || '';
+    const safeOneClick = ev ? !!ev.safe_for_one_click : !!st.tracked_clean;
+
+    const customWfs = pers.customized_workflows || [];
+    const customEmps = pers.custom_employees || [];
+    const memCnt = pers.user_memories_count || 0;
+    const addonTotal = zeroCode.length + customAddons.length + overridden.length;
+
+    let oneClickBtnHtml = '';
+    if (!hasCheck) {
+      oneClickBtnHtml = `<button type="button" class="btn btn-primary" onclick="AOC.checkUpstreamNow(true)">🔍 先检查 GitHub 更新并让阿台评估</button>`;
+    } else if (!hasUpdate && !checkData.fetch_warning) {
+      oneClickBtnHtml = `<button type="button" class="btn btn-tonal" disabled>✓ 当前已是最新版 (${esc(localVer)})</button>`;
+    } else if (!safeOneClick) {
+      oneClickBtnHtml = `<button type="button" class="btn btn-tonal" disabled>🔒 已检测到内置源码改动，已防覆盖锁定</button>`;
+    } else {
+      oneClickBtnHtml = `<button id="execOneClickUpgBtn" type="button" class="btn btn-primary" onclick="AOC.executeOneClickUpgrade()">⚡ 一键安全升级至 ${esc(upgVer)}（自动热备份 + 平滑重启）</button>`;
+    }
+
+    const aiPromptText = (ev && ev.external_ai_eval_prompt) || st.ai_merge_prompt || '';
+
+    return `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-        <h3 style="margin:0;">🔄 版本平滑升级 & 插件零冲突扩展中心</h3>
+        <h3 style="margin:0;">🔄 一键升级与 AI 评估中心（绝不破坏你的个性化配置）</h3>
         <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.closeModal()">关闭</button>
       </div>
-      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">工作台采用「官方内核 (<code>modules/</code>) + 个人免冲突覆盖层 (<code>custom_addons/</code>) + 数据库 (<code>data/</code>)」三层分离：只要插件放对位置，以后拉取 GitHub 新版永不丢数据、不覆盖二开。</p>
+      <p class="muted" style="font-size:12.5px;margin:0 0 12px;">不用怕更新把你调教好的员工、流程或自写模块弄丢——先由「阿台」或你的本地 AI 对照个性化现状评估，再决定直接一键升级还是按需挑着合并。</p>
 
-      <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);font-size:12px;margin-bottom:12px;">
-        <div>当前版本：<strong>${esc(st.app_version)}</strong> ${st.local_sha ? `(${esc(st.local_sha)})` : ''} · 内核改动检测：<strong style="color:${st.tracked_clean ? '#15803d' : '#b45309'};">${st.tracked_clean ? '✓ 内核干净，可直接 bash scripts/upgrade.sh 一键升级' : `⚠️ 检测到 ${st.modified_tracked_files.length} 个内核文件被直接改动`}</strong></div>
-        ${st.tracked_clean ? '' : `<div class="muted" style="margin-top:4px;">已改动：${esc(st.modified_tracked_files.join('、'))}</div>`}
+      <!-- 1. 版本检测与代理设置 -->
+      <div style="padding:12px 14px;border-radius:12px;background:var(--bg);border:1px solid var(--hairline);margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="font-size:13px;">
+            当前本地：<strong>${esc(localVer)}</strong> ${pers.local_sha ? `<span class="muted">(${esc(pers.local_sha)})</span>` : ''}
+            ${upgVer ? ` → GitHub 上游：<strong>${esc(upgVer)}</strong>` : ''}
+            ${hasCheck && checkData.behind_count > 0 ? `<span class="badge-soft badge-green" style="margin-left:6px;">有 ${checkData.behind_count} 条新提交</span>` : ''}
+          </div>
+          <button id="checkUpgNowBtn" type="button" class="btn btn-sm btn-primary" onclick="AOC.checkUpstreamNow(true)">🔍 检查 GitHub 最新更新 & 让阿台评估</button>
+        </div>
+        ${checkData && checkData.fetch_warning ? `<div style="margin-top:8px;font-size:12px;color:#b45309;">⚠️ ${esc(checkData.fetch_warning)}</div>` : ''}
+        <details style="margin-top:8px;">
+          <summary class="muted" style="cursor:pointer;font-size:11.5px;">🌐 国内网络直连 GitHub 较慢？点此填一下网络代理（选填）</summary>
+          <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
+            <input id="upgProxyInp" class="inp" style="flex:1;min-width:220px;height:32px;font-size:12px;" placeholder="例如 http://127.0.0.1:7897（留空表示直连）" value="${esc(proxyUrl)}" />
+            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.saveUpgradeProxy()">保存代理</button>
+          </div>
+        </details>
       </div>
 
-      <div style="margin-bottom:12px;">
-        <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">🧩 你当前的扩展隔离状态：</div>
+      <!-- 2. 个性化保护清单 -->
+      <div style="padding:12px 14px;border-radius:12px;border:1px solid rgba(22,163,74,0.28);background:rgba(22,163,74,0.04);margin-bottom:12px;">
+        <div style="font-size:12.5px;font-weight:700;color:#15803d;margin-bottom:6px;">🛡️ 你的个性化资产保护清单（升级全程 100% 原样保留）</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:12px;">
-          <span class="badge-soft badge-green">免冲突自建模块（库内）：${zeroCode.length} 个</span>
-          <span class="badge-soft badge-blue">独立插件 (custom_addons/)：${customAddons.length} 个</span>
-          <span class="badge-soft badge-purple">覆盖官方二开版：${overridden.length} 个</span>
+          <span class="badge-soft badge-green">✓ 工作室「${esc(pers.studio_name || '我的数字工作室')}」</span>
+          <span class="badge-soft badge-green">✓ 教过员工的规矩 ${memCnt} 条</span>
+          <span class="badge-soft badge-green">✓ 自改工作流 ${customWfs.length} 条</span>
+          <span class="badge-soft badge-green">✓ 自招员工 ${customEmps.length} 位</span>
+          <span class="badge-soft badge-blue">✓ 自建/分叉模块 ${addonTotal} 个</span>
+          <span class="badge-soft ${pers.tracked_clean !== false ? 'badge-green' : 'badge-amber'}">${pers.tracked_clean !== false ? '✓ 内核源码未改动' : `⚠️ 已改动 ${pers.modified_tracked_files.length} 个内置文件`}</span>
         </div>
       </div>
 
-      <div style="margin-bottom:12px;">
-        <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">🛠️ 想魔改某个内置插件？先一键分叉到 <code>custom_addons/</code> 再改：</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${official.map((p) => `<button type="button" class="btn btn-sm btn-tonal" onclick="AOC.forkOfficialPlugin('${esc(p.id)}')">${esc(p.icon)} 分叉 ${esc(p.name)}</button>`).join('')}
+      <!-- 3. 阿台智能评估报告 -->
+      ${ev ? `
+        <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--hairline);background:var(--card);margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <strong style="font-size:13.5px;">🛠️ ${esc(ev.advisor_name || '阿台评估结论')}</strong>
+            <span class="badge-soft badge-${esc(ev.verdict_tone || 'blue')}">${esc(ev.verdict_label)}</span>
+          </div>
+          <div style="font-size:12.5px;line-height:1.6;color:var(--text-1);white-space:pre-wrap;">${esc(ev.advisor_summary)}</div>
+          ${(ev.conflicts_warnings || []).length ? `
+            <div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(217,119,6,0.08);font-size:12px;color:#b45309;display:flex;flex-direction:column;gap:4px;">
+              ${ev.conflicts_warnings.map((w) => `<div>${esc(w)}</div>`).join('')}
+            </div>
+          ` : ''}
+          ${(ev.worth_upgrading || []).length ? `
+            <div style="margin-top:8px;font-size:12px;">
+              <strong>✨ 值得升级的核心优化：</strong>
+              <ul style="margin:4px 0 0;padding-left:18px;line-height:1.55;">
+                ${ev.worth_upgrading.map((x) => `<li>${esc(x)}</li>`).join('')}
+              </ul>
+            </div>
+          ` : ''}
+          ${(ev.optional_features || []).length ? `
+            <div style="margin-top:6px;font-size:12px;">
+              <strong>🎁 新增可选功能（默认不强塞进你的左栏，需要再开启）：</strong>
+              <ul style="margin:4px 0 0;padding-left:18px;line-height:1.55;">
+                ${ev.optional_features.map((x) => `<li>${esc(x)}</li>`).join('')}
+              </ul>
+            </div>
+          ` : ''}
         </div>
+      ` : ''}
+
+      <!-- 4. 双路径升级操作 -->
+      <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--hairline);background:var(--bg);margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <strong style="font-size:13px;">🚀 选择你的升级方式（拒绝盲目覆盖）</strong>
+          ${oneClickBtnHtml}
+        </div>
+        <div id="upgExecStatusBox" class="hidden" style="padding:8px 10px;border-radius:8px;background:var(--card);border:1px solid var(--hairline);font-size:12px;margin-bottom:10px;"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+          <span class="muted" style="font-size:12px;"><strong>🤖 或者交给我的本地 AI 先评估：</strong>带上你的个性化清单与新版差异，让 AI 决定全量升还是只挑有用的合入</span>
+          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.copyDeployPrompt('upgAiPromptBox')">一键复制评估单给 AI</button>
+        </div>
+        <textarea id="upgAiPromptBox" class="textarea" rows="5" readonly style="font-size:11.5px;line-height:1.5;">${esc(aiPromptText)}</textarea>
       </div>
 
-      <div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-          <strong style="font-size:12.5px;">🤖 有二开冲突时，把这段话复制给 AI 自动三方合并升级：</strong>
-          <button type="button" class="btn btn-sm btn-primary" onclick="AOC.copyDeployPrompt('upgAiPromptBox')">复制 AI 升级指令</button>
+      <!-- 5. 高级扩展与历史快照 -->
+      <details style="padding:10px 12px;border-radius:10px;border:1px solid var(--hairline);">
+        <summary class="muted" style="cursor:pointer;font-size:12px;">🧩 内置模块安全分叉 (custom_addons/) & 升级前自动备份记录 (${backups.length} 份)</summary>
+        <div style="margin-top:10px;">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px;">想魔改内置插件？先分叉到 <code>custom_addons/</code> 再改（官方更新永不覆盖）：</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+            ${official.map((p) => `<button type="button" class="btn btn-sm btn-tonal" onclick="AOC.forkOfficialPlugin('${esc(p.id)}')">${esc(p.icon)} 分叉 ${esc(p.name)}</button>`).join('')}
+          </div>
+          ${backups.length ? `
+            <div style="font-size:12px;font-weight:700;margin-bottom:4px;">💾 最近升级前自动热备份（位于 data/backups/）：</div>
+            <div class="muted" style="font-size:11.5px;display:flex;flex-direction:column;gap:2px;">
+              ${backups.slice(0, 5).map((b) => `<div>• <code>${esc(b.filename)}</code> (${b.size_kb} KB · ${esc(b.created_at)})</div>`).join('')}
+            </div>
+          ` : ''}
         </div>
-        <textarea id="upgAiPromptBox" class="textarea" rows="5" readonly style="font-size:11.5px;line-height:1.5;">${esc(st.ai_merge_prompt)}</textarea>
-      </div>
-    `);
+      </details>
+    `;
+  }
+
+  async function openUpgradeCenterModal(checkData = null) {
+    openModal('<div class="muted" style="padding:20px;text-align:center;">正在扫描代码仓状态、个性化资产与历史备份...</div>');
+    const st = await api('/api/upgrade/status');
+    if (!st.ok) return toast('读取升级状态失败');
+    state._lastUpgradeStatus = st;
+    if (checkData) state._lastUpgradeCheck = checkData;
+    openModal(_renderUpgradeModalContent(st, state._lastUpgradeCheck || null));
+  }
+
+  async function checkUpstreamNow(allowLlm = true) {
+    const btn = document.getElementById('checkUpgNowBtn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在连接 GitHub 并让阿台对照评估...';
+    }
+    const res = await api('/api/upgrade/check', { method: 'POST', body: { fetch_remote: true, allow_llm: !!allowLlm } });
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔍 检查 GitHub 最新更新 & 让阿台评估';
+    }
+    if (!res || !res.ok) return toast((res && res.error) || '检查更新失败');
+    state._lastUpgradeCheck = res;
+    const upgBadge = document.getElementById('upgAvailBadge');
+    if (upgBadge) upgBadge.classList.toggle('hidden', !res.has_update);
+    const st = await api('/api/upgrade/status');
+    if (st.ok) state._lastUpgradeStatus = st;
+    openModal(_renderUpgradeModalContent(state._lastUpgradeStatus || st, res));
+  }
+
+  async function saveUpgradeProxy() {
+    const val = (document.getElementById('upgProxyInp')?.value || '').trim();
+    const res = await api('/api/upgrade/settings', { method: 'POST', body: { upgrade_proxy_url: val } });
+    if (res.ok) {
+      toast(val ? '已保存更新代理，点击上方按钮重新检测即可' : '已清除代理配置（恢复直连）');
+      if (state._lastUpgradeStatus) state._lastUpgradeStatus.upgrade_proxy_url = val;
+    } else {
+      toast(res.error || '保存失败');
+    }
+  }
+
+  async function executeOneClickUpgrade() {
+    if (!confirm('升级前系统会自动热备份当前数据库与配置文件，不会覆盖你的自定义员工、工作流与 custom_addons/。确定现在安全升级并自动重启吗？')) {
+      return;
+    }
+    const btn = document.getElementById('execOneClickUpgBtn');
+    const box = document.getElementById('upgExecStatusBox');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在备份数据、拉取新版并自检...';
+    }
+    if (box) {
+      box.classList.remove('hidden');
+      box.textContent = '步骤 1/3：正在热备份 SQLite 数据库与 JSON 配置快照...';
+    }
+    const res = await api('/api/upgrade/execute', { method: 'POST', body: { auto_restart: true } });
+    if (!res || !res.ok) {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '⚡ 重试安全升级';
+      }
+      if (box) {
+        box.style.color = 'var(--red)';
+        box.textContent = `✕ ${(res && res.error) || '升级未执行（本地配置未受影响）'}`;
+      }
+      return;
+    }
+    if (res.already_up_to_date) {
+      toast(res.message || '当前已是最新版');
+      openUpgradeCenterModal(state._lastUpgradeCheck);
+      return;
+    }
+    if (!res.restarting) {
+      toast(res.message || '升级成功！');
+      await loadAllMeta();
+      openUpgradeCenterModal(null);
+      return;
+    }
+    if (box) {
+      box.style.color = '#15803d';
+      box.textContent = `✓ ${res.message} 正在平滑重启服务，请稍候 3 秒，页面将自动恢复...`;
+    }
+    let tries = 0;
+    const poll = setInterval(async () => {
+      tries += 1;
+      try {
+        const h = await fetch('/api/health', { cache: 'no-store' });
+        if (h.ok) {
+          const hj = await h.json();
+          if (hj && hj.ok) {
+            clearInterval(poll);
+            toast(`🎉 已重启并切换至 ${hj.version || res.new_version}！`);
+            setTimeout(() => window.location.reload(), 400);
+          }
+        }
+      } catch {}
+      if (tries >= 25) {
+        clearInterval(poll);
+        if (box) box.textContent = '升级代码已生效！若服务由守护进程托管，刷新页面即可看到新版本。';
+      }
+    }, 1000);
   }
 
   async function forkOfficialPlugin(pid) {
@@ -4083,6 +4283,9 @@
     openImportBackupModal,
     submitImportBackup,
     openUpgradeCenterModal,
+    checkUpstreamNow,
+    saveUpgradeProxy,
+    executeOneClickUpgrade,
     forkOfficialPlugin,
     setByoaSub,
     renderByoaHub,

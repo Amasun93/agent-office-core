@@ -25,6 +25,7 @@ READ_ONLY_TOOLS = {
     "list_shared_inbox",
     "pull_delivered_file",
     "list_employee_reviews",
+    "check_upstream_upgrade",
 }
 
 BYOA_TOOLS = {

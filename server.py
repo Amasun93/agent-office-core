@@ -38,6 +38,7 @@ from core import (
     org_capabilities,
     shared_inbox,
     studio_os,
+    upgrade_manager,
 )
 from core.plugin_loader import PluginManager
 
@@ -45,6 +46,29 @@ WEB_DIR = os.path.join(BASE_DIR, "web")
 STATIC_DIR = os.path.join(WEB_DIR, "static")
 
 PLUGIN_MANAGER = PluginManager()
+_ACTIVE_SERVER: ThreadingHTTPServer | None = None
+
+
+def schedule_graceful_restart(delay_sec: float = 1.0) -> None:
+    """Gracefully shut down HTTP server and re-exec updated server process after delay."""
+    def _worker() -> None:
+        time.sleep(delay_sec)
+        try:
+            if _ACTIVE_SERVER is not None:
+                _ACTIVE_SERVER.shutdown()
+                _ACTIVE_SERVER.server_close()
+        except Exception:
+            pass
+        try:
+            if os.name == "nt":
+                subprocess.Popen([sys.executable, *sys.argv], cwd=db.BASE_DIR)
+                os._exit(0)
+            else:
+                os.execv(sys.executable, [sys.executable, *sys.argv])
+        except Exception:
+            os._exit(0)
+
+    threading.Thread(target=_worker, name="aoc_graceful_restart", daemon=True).start()
 
 
 def _get_git_sha() -> str:
@@ -659,6 +683,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     office_tree = org_capabilities.build_sidebar_office_tree(conn, PLUGIN_MANAGER)
                     workflows = org_capabilities.list_workflows(conn)
                     changelog_info = studio_os.list_changelog(conn, limit=5)
+                    cached_upg = upgrade_manager.get_cached_check(conn)
                 finally:
                     conn.close()
             step_profile = bool(not user.get("must_change_pwd") or settings.get("studio_name", "我的数字工作室") != "我的数字工作室")
@@ -678,6 +703,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "app_version": f"v{studio_os.APP_VERSION}",
                     "latest_version": changelog_info["latest_version"],
+                    "has_upstream_update": bool(cached_upg.get("has_update")),
                     "settings": settings,
                     "employees": employees,
                     "market": market,
@@ -829,7 +855,12 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             with db.DB_LOCK:
                 conn = db.get_db()
                 try:
-                    return self._send_json(200, studio_os.get_upgrade_and_addon_status(conn, PLUGIN_MANAGER))
+                    out = studio_os.get_upgrade_and_addon_status(conn, PLUGIN_MANAGER)
+                    out["personalizations"] = upgrade_manager.scan_user_personalizations(conn, PLUGIN_MANAGER)
+                    out["cached_check"] = upgrade_manager.get_cached_check(conn)
+                    out["upgrade_proxy_url"] = db.get_setting(conn, "upgrade_proxy_url", "")
+                    out["backups"] = upgrade_manager.list_upgrade_backups()
+                    return self._send_json(200, out)
                 finally:
                     conn.close()
 
@@ -1925,6 +1956,44 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                         conn.close()
             return self._send_json(200 if res.get("ok") else 400, res)
 
+        if path == "/api/upgrade/check":
+            res = upgrade_manager.check_upstream_updates(
+                plugin_manager=PLUGIN_MANAGER,
+                fetch_remote=bool(body.get("fetch_remote", True)),
+                allow_llm=bool(body.get("allow_llm", True)),
+            )
+            return self._send_json(200, res)
+
+        if path == "/api/upgrade/settings":
+            if user.get("role") != "super_admin":
+                return self._send_json(403, {"ok": False, "error": "仅主理人可修改升级网络设置"})
+            proxy_val = str(body.get("upgrade_proxy_url") or "").strip()[:200]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    db.set_setting(conn, "upgrade_proxy_url", proxy_val)
+                    conn.commit()
+                    return self._send_json(200, {"ok": True, "upgrade_proxy_url": proxy_val})
+                finally:
+                    conn.close()
+
+        if path == "/api/upgrade/execute":
+            if user.get("role") != "super_admin":
+                return self._send_json(403, {"ok": False, "error": "仅主理人可执行工作台升级"})
+            auto_restart = bool(body.get("auto_restart", True))
+            res = upgrade_manager.execute_one_click_upgrade(
+                plugin_manager=PLUGIN_MANAGER,
+                auto_restart=auto_restart,
+                actor_username=user["username"],
+            )
+            if not res.get("ok"):
+                code = str(res.get("code") or "")
+                http_code = 409 if code in ("DIRTY_WORKTREE", "LOCAL_COMMITS_AHEAD") else 400
+                return self._send_json(http_code, res)
+            if res.get("restarting"):
+                schedule_graceful_restart(1.0)
+            return self._send_json(200, res)
+
         return self._send_json(404, {"ok": False, "error": f"Unknown POST endpoint: {path}"})
 
     def do_PUT(self) -> None:
@@ -1963,6 +2032,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             + byoa_dispatch.build_byoa_mcp_tools(PLUGIN_MANAGER)
             + shared_inbox.build_inbox_mcp_tools()
             + auto_review.build_review_mcp_tools()
+            + upgrade_manager.build_upgrade_mcp_tools(PLUGIN_MANAGER)
             + PLUGIN_MANAGER.collect_mcp_tools()
         )
         tool_map = {t["name"]: t for t in all_tools}
@@ -2075,10 +2145,12 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
 
 
 def run_server(host: str, port: int) -> None:
+    global _ACTIVE_SERVER
     bootstrap_system()
     _start_optional_lounge_scheduler()
     _start_optional_review_scheduler()
     srv = ThreadingHTTPServer((host, port), AgentOfficeHandler)
+    _ACTIVE_SERVER = srv
     print(f"AgentOffice Core v{studio_os.APP_VERSION} running at http://{host}:{port}/", flush=True)
     try:
         srv.serve_forever()

@@ -33,7 +33,7 @@ def _git(*args: str) -> tuple[int, str, str]:
             errors="replace",
             timeout=30,
         )
-        return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
+        return r.returncode, (r.stdout or "").rstrip("\r\n"), (r.stderr or "").strip()
     except Exception as exc:
         return 1, "", str(exc)
 

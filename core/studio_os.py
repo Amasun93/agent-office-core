@@ -13,9 +13,20 @@ from typing import Any
 
 from core.db import BASE_DIR, now_str
 
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 
 BUILTIN_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v2.7.0",
+        "title": "智能评估与防冲突一键升级：阿台更新顾问、个性化护栏与自动备份重启",
+        "date": "2026-12-15",
+        "author": "系统内置",
+        "items": [
+            {"tag": "升级", "tone": "blue", "text": "工作台内置「🔄 一键升级与 AI 评估中心」：直连 GitHub 检测新版本，自动热备份数据库、拉取更新、语法校验并平滑重启生效"},
+            {"tag": "评估", "tone": "green", "text": "拒绝无脑硬盖：升级前由阿台（或通过 MCP 交给你自己的本地 AI）对照你的个性化配置、自改工作流与扩展模块评估更新价值与兼容性"},
+            {"tag": "护栏", "tone": "purple", "text": "严密保护个性化设置：新增上游预置绝不强塞进现有办公室左栏；检测到改过内置源码自动拦截覆盖并生成 AI 按需合并单"},
+        ],
+    },
     {
         "version": "v2.6.0",
         "title": "全核心对齐版：一等公民 MCP 授权监控、BYOA 本地算力派活与跨端投递箱",
@@ -789,9 +800,9 @@ def get_upgrade_and_addon_status(conn: sqlite3.Connection, plugin_manager: Any) 
             is_git_repo = True
             local_sha = (r0.stdout or "").strip()
             r1 = subprocess.run(["git", "-C", BASE_DIR, "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, timeout=4)
-            if r1.returncode == 0 and (r1.stdout or "").strip():
+            if r1.returncode == 0 and (r1.stdout or "").rstrip():
                 git_clean = False
-                modified_files = [ln[3:].strip() for ln in r1.stdout.splitlines() if len(ln) > 3]
+                modified_files = [ln[3:].strip().strip('"') for ln in (r1.stdout or "").splitlines() if len(ln) > 3]
     except Exception:
         pass
 

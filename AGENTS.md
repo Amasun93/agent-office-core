@@ -28,7 +28,7 @@
 - **隔离数据区与免冲突扩展层**：
   - 用户数据库、上传凭证与本地记忆均在 `data/` 下，已加入 `.gitignore`，严禁提交进 Git。
   - **插件三层防冲突铁律**：面向用户自建的插件代码一律放进 **`custom_addons/`**（已被 `.gitignore` 保护，加载优先级高于 `modules/`）；若要修改内置插件，先运行 `python scripts/fork_plugin.py <plugin_id>` 复制到 `custom_addons/` 后再改，避免后续拉取上游更新产生冲突。
-- **平滑升级协同**：收到用户要求升级时，先执行 `python scripts/upgrade.py --status` 检测内核是否干净；若纯净可直接 `bash scripts/upgrade.sh`，若有内核二开改动则自动先热备份数据库再做三方安全合并。
+- **平滑升级协同**：收到用户要求升级时，**优先调用工作台 MCP 工具 `check_upstream_upgrade`**（或运行 `python scripts/upgrade.py --status`）读取上游差异与用户当前个性化画像（改过的工作流、自招员工、`custom_addons/` 分叉、本地源码改动）。先向用户汇报哪些优化值得合入、是否存在冲突，经用户拍板后：若内核干净可调 `trigger_safe_upgrade` 或 `bash scripts/upgrade.sh`；若有本地二开改动则先热备份数据库再按需挑拣三方合并，绝不盲目覆盖。
 - **版本说明与自进化维护**：工作台内「🔖 版本说明」面板已设为只读（无手动输入框）。凡由 AI 为用户新增模块、改造界面、增加员工或调整流程，应在完成后顺手调用工作台 MCP 工具 `log_studio_changelog` 或 `POST /api/changelog` 记入版本进化日志。
 - **本地验收门禁**：每次修改后端或前端代码后，必须运行：
   1. Python 语法检查（`py_compile`）与前端脚本语法检查（`node --check`）；

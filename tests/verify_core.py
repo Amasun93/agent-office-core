@@ -381,9 +381,9 @@ def main() -> None:
         assert st == 200 and bkp["ok"] and "mcp_token" not in json.dumps(bkp) and "password_hash" not in json.dumps(bkp)
         print("[PASS] DSM Studio OS (Dual Changelog, Wish Workshop, Ctrl+K Search, Safe Backup) OK")
 
-        # v2.4.0 / v2.5.0 / v2.6.0 Checks
+        # v2.4.0 / v2.5.0 / v2.6.0 / v2.7.0 Checks
         st, hlth = c.req("GET", "/api/health")
-        assert st == 200 and hlth["version"] == "2.6.0", f"Expected v2.6.0, got {hlth}"
+        assert st == 200 and hlth["version"] == "2.7.0", f"Expected v2.7.0, got {hlth}"
 
         st, sc1 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "周五下午2点安排车贴打样测试"})
         assert st == 200 and sc1["ok"] and "[📋 阿秘（秦秘）日程秘书]" in sc1["reply"]
@@ -590,6 +590,108 @@ def main() -> None:
         st_um, um = c2.req("GET", "/api/mcp/client-config")
         assert st_ul == 200 and st_um == 200 and um["mcp_token"].startswith("aoc_u_") and um["mcp_token"] != mcp_tok
         print("[PASS] Multi-Member Collaborator Account & Isolated Personal MCP Token OK")
+
+        # v2.7.0 Checks: Upgrade Status, Read-Only MCP Upgrade Assessment & Isolated Git One-Click Upgrade + Conflict Protection
+        st_us, us_res = c.req("GET", "/api/upgrade/status")
+        assert st_us == 200 and us_res["app_version"] == "v2.7.0" and us_res["personalizations"]["user_memories_count"] >= 1
+        st_mc, mc_res = c.req(
+            "POST",
+            "/mcp",
+            {"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "check_upstream_upgrade", "arguments": {"fetch_remote": False}}},
+            extra_headers={"Authorization": f"Bearer {mcp_tok}"},
+        )
+        assert st_mc == 200 and "ai_evaluation" in mc_res["result"]["content"][0]["text"]
+        st_up_chk, up_chk = c.req("POST", "/api/upgrade/check", {"fetch_remote": False, "allow_llm": False})
+        assert st_up_chk == 200 and up_chk["ok"] and "external_ai_eval_prompt" in up_chk["ai_evaluation"]
+
+        # Real isolated temporary git upstream -> downstream clone upgrade simulation
+        sys.path.insert(0, ROOT)
+        import sqlite3 as _sq
+        from core import upgrade_manager as _um
+
+        tmp_git_root = tempfile.mkdtemp(prefix="aoc_upg_git_")
+        try:
+            up_repo = os.path.join(tmp_git_root, "upstream")
+            dn_repo = os.path.join(tmp_git_root, "downstream")
+            dn_data = os.path.join(tmp_git_root, "downstream_data")
+            os.makedirs(dn_data, exist_ok=True)
+
+            subprocess.run(["git", "clone", "--quiet", ROOT, up_repo], check=True)
+            subprocess.run(["git", "-C", up_repo, "checkout", "-B", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", up_repo, "config", "user.email", "ci@example.com"], check=True)
+            subprocess.run(["git", "-C", up_repo, "config", "user.name", "CI"], check=True)
+
+            subprocess.run(["git", "clone", "--quiet", up_repo, dn_repo], check=True)
+            subprocess.run(["git", "-C", dn_repo, "checkout", "-B", "main"], check=True, capture_output=True)
+
+            # Seed personalized SQLite state in downstream (studio_name + custom workflow + custom memory)
+            dn_db_path = os.path.join(dn_data, "agent_office.sqlite3")
+            sconn = _sq.connect(dn_db_path)
+            sconn.executescript(
+                """
+                CREATE TABLE sys_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE digital_employees(id TEXT PRIMARY KEY, alias TEXT NOT NULL, template_key TEXT NOT NULL, status TEXT NOT NULL);
+                CREATE TABLE cog_memories(id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, active INTEGER NOT NULL, origin TEXT NOT NULL);
+                CREATE TABLE emp_skills(id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, origin TEXT NOT NULL);
+                CREATE TABLE org_workflows(id TEXT PRIMARY KEY, suite_id TEXT, name TEXT, icon TEXT, summary TEXT, trigger_hint TEXT, steps_json TEXT, enabled INTEGER, version INTEGER, run_count INTEGER, updated_by TEXT, created_at TEXT, updated_at TEXT);
+                CREATE TABLE custom_department_suites(id TEXT PRIMARY KEY);
+                CREATE TABLE custom_modules(id TEXT PRIMARY KEY, name TEXT, icon TEXT);
+                CREATE TABLE studio_changelog(id TEXT PRIMARY KEY, version TEXT, title TEXT, items_json TEXT, author TEXT, created_at TEXT);
+                INSERT INTO sys_settings VALUES('studio_name', '老王改装车工作室', '2026-12-15 10:00:00');
+                INSERT INTO digital_employees VALUES('emp_1', '阿雕', '', 'active');
+                INSERT INTO cog_memories VALUES('mem_1', 'emp_1', 1, 'instance_learned');
+                INSERT INTO org_workflows VALUES('wf_custom', 'suite_hq', '老王独门定价流程', '🔀', '', '', '[]', 1, 2, 3, 'user', '2026-12-15 10:00:00', '2026-12-15 10:00:00');
+                """
+            )
+            sconn.commit()
+            sconn.close()
+
+            # Simulate upstream releasing v2.9.9
+            up_studio_py = os.path.join(up_repo, "core", "studio_os.py")
+            with open(up_studio_py, "r", encoding="utf-8") as f:
+                src_txt = f.read()
+            import re as _re
+            src_txt = _re.sub(r'APP_VERSION\s*=\s*"[^"]+"', 'APP_VERSION = "2.9.9"', src_txt, count=1)
+            src_txt = src_txt.replace(
+                "BUILTIN_RELEASES: list[dict[str, Any]] = [",
+                'BUILTIN_RELEASES: list[dict[str, Any]] = [\n    {"version": "v2.9.9", "title": "安全护栏与性能优化", "date": "2026-12-16", "author": "系统内置", "items": [{"tag": "安全", "tone": "green", "text": "优化远端连接稳定性"}]},',
+                1,
+            )
+            with open(up_studio_py, "w", encoding="utf-8") as f:
+                f.write(src_txt)
+            subprocess.run(["git", "-C", up_repo, "add", "core/studio_os.py"], check=True)
+            subprocess.run(["git", "-C", up_repo, "commit", "-m", "chore: simulated upstream v2.9.9"], check=True, capture_output=True)
+
+            # 1) Check upstream detects update + personalization awareness
+            sim_chk = _um.check_upstream_updates(fetch_remote=True, allow_llm=False, remote_override=up_repo, repo_dir=dn_repo, data_dir=dn_data)
+            assert sim_chk["has_update"] and sim_chk["upstream_version"] == "v2.9.9" and sim_chk["behind_count"] == 1
+            assert sim_chk["ai_evaluation"]["verdict"] == "recommend_direct"
+            assert "老王改装车工作室" in sim_chk["ai_evaluation"]["external_ai_eval_prompt"]
+
+            # 2) Dirty tracked file blocks blind overwrite
+            with open(os.path.join(dn_repo, "README.md"), "a", encoding="utf-8") as f:
+                f.write("\n<!-- user tweak -->\n")
+            blk_chk = _um.check_upstream_updates(fetch_remote=True, allow_llm=False, remote_override=up_repo, repo_dir=dn_repo, data_dir=dn_data)
+            assert blk_chk["ai_evaluation"]["verdict"] == "recommend_selective" and not blk_chk["ai_evaluation"]["safe_for_one_click"]
+            blk_exec = _um.execute_one_click_upgrade(auto_restart=False, remote_override=up_repo, repo_dir=dn_repo, data_dir=dn_data)
+            assert not blk_exec["ok"] and blk_exec["code"] == "DIRTY_WORKTREE"
+
+            # 3) Clean worktree executes hot backup + ff-only upgrade preserving custom DB rows
+            subprocess.run(["git", "-C", dn_repo, "checkout", "--", "README.md"], check=True)
+            ok_exec = _um.execute_one_click_upgrade(auto_restart=False, remote_override=up_repo, repo_dir=dn_repo, data_dir=dn_data)
+            assert ok_exec["ok"] and ok_exec["new_version"] == "v2.9.9"
+            assert os.path.isfile(ok_exec["sqlite_backup"])
+            check_conn = _sq.connect(dn_db_path)
+            try:
+                sname_row = check_conn.execute("SELECT value FROM sys_settings WHERE key='studio_name'").fetchone()
+                wf_row = check_conn.execute("SELECT version, name FROM org_workflows WHERE id='wf_custom'").fetchone()
+                mem_row = check_conn.execute("SELECT COUNT(*) FROM cog_memories WHERE id='mem_1'").fetchone()
+                assert sname_row[0] == "老王改装车工作室" and wf_row[0] == 2 and mem_row[0] == 1
+            finally:
+                check_conn.close()
+        finally:
+            shutil.rmtree(tmp_git_root, ignore_errors=True)
+        print("[PASS] v2.7.0 Smart Upgrade Assessment, Conflict Protection & Atomic Backup Upgrade OK")
 
         print("\nALL INTEGRATION CHECKS PASSED!")
     except Exception:

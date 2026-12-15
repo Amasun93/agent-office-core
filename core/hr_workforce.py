@@ -124,6 +124,9 @@ def bootstrap_core_employees(conn: sqlite3.Connection) -> None:
     existing_aliases = {str(r["alias"]) for r in existing_rows}
     existing_keys = {str(r["template_key"]) for r in existing_rows if r["template_key"]}
     is_fresh_boot = len(existing_rows) == 0
+    if not is_fresh_boot:
+        # Preserve already initialized personalized studios; new preset roles stay available on-demand in Talent Market.
+        return
 
     catalog = load_market_catalog()
     for tpl in catalog:
@@ -133,7 +136,7 @@ def bootstrap_core_employees(conn: sqlite3.Connection) -> None:
         alias = str(tpl.get("alias") or "")
         if alias in existing_aliases or (tkey and tkey in existing_keys):
             continue
-        _install_employee_from_template(conn, tpl, post_welcome=not is_fresh_boot)
+        _install_employee_from_template(conn, tpl, post_welcome=False)
     conn.commit()
 
 

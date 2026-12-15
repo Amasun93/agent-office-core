@@ -127,10 +127,12 @@ def sync_employee_default_skills(conn: sqlite3.Connection, emp: dict[str, Any]) 
 
 
 def bootstrap_capabilities(conn: sqlite3.Connection) -> None:
-    """Seed preset workflows and preset skills for all active employees."""
+    """Seed preset workflows and preset skills for active employees without clobbering existing studios."""
     from core import hr_workforce
 
     init_capabilities_schema(conn)
+    existing_wf_count = int(conn.execute("SELECT COUNT(*) FROM org_workflows").fetchone()[0])
+    default_enabled = 1 if existing_wf_count == 0 else 0
     preset = _load_suites_preset()
     ts = now_str()
     for wf in (preset.get("workflows") or []):
@@ -144,7 +146,7 @@ def bootstrap_capabilities(conn: sqlite3.Connection) -> None:
             """
             INSERT INTO org_workflows
                 (id, suite_id, name, icon, summary, trigger_hint, steps_json, enabled, version, run_count, updated_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 0, 'system', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'system', ?, ?)
             """,
             (
                 wid,
@@ -154,6 +156,7 @@ def bootstrap_capabilities(conn: sqlite3.Connection) -> None:
                 str(wf.get("summary") or ""),
                 str(wf.get("trigger_hint") or ""),
                 json.dumps(wf.get("steps") or [], ensure_ascii=False),
+                default_enabled,
                 ts,
                 ts,
             ),
