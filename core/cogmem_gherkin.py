@@ -14,15 +14,77 @@ from core.db import now_str
 from core import llm_gateway
 
 TIER_LABELS = {
-    "principle": "原则 (Principle)",
-    "procedure": "做法 (Procedure)",
-    "experience": "经验 (Experience)",
+    "principle": "核心原则",
+    "procedure": "办事方法",
+    "experience": "实战经验",
 }
 
 ORIGIN_LABELS = {
-    "prototype_seed": "岗位原型种子",
-    "instance_learned": "个体习得记忆",
+    "prototype_seed": "出厂自带",
+    "instance_learned": "对话学到的",
 }
+
+
+def gherkin_to_plain_card(gherkin_text: str, title: str = "") -> dict[str, str]:
+    """Translate internal Gherkin rules into plain beginner-friendly Chinese scene + rule text."""
+    lines = [ln.strip() for ln in str(gherkin_text or "").splitlines() if ln.strip()]
+    scen = ""
+    givens: list[str] = []
+    whens: list[str] = []
+    thens: list[str] = []
+
+    for ln in lines:
+        low = ln.lower()
+        if low.startswith("feature:"):
+            continue
+        if low.startswith("scenario:"):
+            scen = ln.split(":", 1)[1].strip()
+        elif low.startswith("given "):
+            givens.append(ln[6:].strip())
+        elif low.startswith("when "):
+            whens.append(ln[5:].strip())
+        elif low.startswith("then "):
+            thens.append(ln[5:].strip())
+        elif low.startswith("and "):
+            body = ln[4:].strip()
+            if thens:
+                thens.append(body)
+            elif whens:
+                whens.append(body)
+            else:
+                givens.append(body)
+        elif low.startswith("but "):
+            thens.append(ln[4:].strip())
+        else:
+            thens.append(ln)
+
+    scene_parts = []
+    if whens:
+        scene_parts.append("、".join(whens))
+    elif scen:
+        scene_parts.append(scen)
+    if givens and (not whens or len(givens[0]) <= 36):
+        scene_parts.append("且" + "、".join(givens) if scene_parts else "、".join(givens))
+
+    plain_scene = "当" + "（".join(scene_parts[:1]) if scene_parts else ""
+    if whens and givens:
+        plain_scene = f"当{'、'.join(whens)}（前提：{'；'.join(givens)}）"
+    elif whens:
+        plain_scene = f"当{'、'.join(whens)}"
+    elif scen:
+        plain_scene = f"场景：{scen}"
+    elif givens:
+        plain_scene = f"前提：{'；'.join(givens)}"
+    else:
+        plain_scene = f"适用场景：{title or '日常通用任务'}"
+
+    plain_rule = "；".join(thens) if thens else (str(title or "").strip() or "按该岗位标准习惯执行。")
+    plain_summary = f"{plain_scene} → {plain_rule}"
+    return {
+        "plain_scene": plain_scene,
+        "plain_rule": plain_rule,
+        "plain_summary": plain_summary,
+    }
 
 _STOP_WORDS = {
     "什么", "怎么", "如何", "我们", "你们", "他们", "这个", "那个", "一个", "一些", "需要",
@@ -299,7 +361,7 @@ def upsert_memory(
         hit_risk = next((kw for kw in _HIGH_RISK_PATTERNS if kw in combined), "")
         if is_prototype_override or hit_risk:
             qid = "apr_" + secrets.token_hex(5)
-            reason = "尝试覆盖岗位出厂原型种子" if is_prototype_override else f"命中高危红线关键词「{hit_risk}」"
+            reason = "尝试修改系统自带的核心底线" if is_prototype_override else f"命中重要底线关键词「{hit_risk}」"
             conn.execute(
                 """
                 INSERT INTO cog_approval_queue(id, agent_id, action_type, risk_level, summary, payload_json, status, created_at)
@@ -431,8 +493,10 @@ def list_memories(conn: sqlite3.Connection, agent_id: str, include_inactive: boo
         d["active"] = bool(d.get("active", 1))
         d["concepts"] = _safe_json_list(d.pop("concepts_json", "[]"))
         d["source_encounter_ids"] = _safe_json_list(d.pop("source_encounter_ids_json", "[]"))
-        d["tier_label"] = TIER_LABELS.get(d.get("tier", "procedure"), "做法")
-        d["origin_label"] = ORIGIN_LABELS.get(d.get("origin", "instance_learned"), "个体记忆")
+        d["tier_label"] = TIER_LABELS.get(d.get("tier", "procedure"), "办事方法")
+        d["origin_label"] = ORIGIN_LABELS.get(d.get("origin", "instance_learned"), "对话学到的")
+        plain = gherkin_to_plain_card(str(d.get("gherkin_text") or ""), str(d.get("title") or ""))
+        d.update(plain)
         out.append(d)
     return out
 
@@ -461,13 +525,13 @@ def deactivate_memory(conn: sqlite3.Connection, agent_id: str, memory_id: str) -
             (
                 qid,
                 agent_id,
-                f"停用岗位原型种子记忆：{row['title']}",
+                f"尝试删除自带底线经验：{row['title']}",
                 json.dumps({"memory_id": memory_id, "title": str(row["title"])}, ensure_ascii=False),
                 now_str(),
             ),
         )
         conn.commit()
-        return {"ok": True, "queued_for_approval": True, "approval_id": qid, "reason": "岗位原型种子禁止直接遗忘，已进入待审批队列"}
+        return {"ok": True, "queued_for_approval": True, "approval_id": qid, "reason": "系统自带的核心工作底线需由你本人点一下确认才能删除"}
     conn.execute("UPDATE cog_memories SET active = 0, updated_at = ? WHERE id = ?", (now_str(), memory_id))
     _sync_fts(conn, memory_id, agent_id, "", "", [], 0)
     conn.commit()

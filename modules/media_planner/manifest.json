@@ -1,0 +1,12 @@
+{
+  "id": "media_planner",
+  "name": "自媒体选题排期",
+  "icon": "📣",
+  "category": "经营与业务",
+  "sort_order": 60,
+  "version": "1.0.0",
+  "default_enabled": false,
+  "paired_agents": ["阿导", "阿图", "阿剪", "阿文"],
+  "quick_example": "记个小红书选题：纯血鸿蒙手搓车机蓝牙遥控器+3D打印外壳",
+  "description": "收集小红书、抖音与闲鱼引流选题灵感，一键呼叫阿导写脚本、阿图出封面图方案。"
+}

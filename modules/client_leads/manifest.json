@@ -1,0 +1,12 @@
+{
+  "id": "client_leads",
+  "name": "客户与询单本",
+  "icon": "🎯",
+  "category": "经营与业务",
+  "sort_order": 50,
+  "version": "1.0.0",
+  "default_enabled": false,
+  "paired_agents": ["阿闲", "阿课"],
+  "quick_example": "记个客户李哥，问界M7支架报价168，周五提醒我回访",
+  "description": "随手记下闲鱼买家定制需求、课程家长咨询与待回访提醒，不怕聊完转头忘。"
+}

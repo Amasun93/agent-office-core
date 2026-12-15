@@ -1,0 +1,12 @@
+{
+  "id": "knowledge_docs",
+  "name": "个人常用资料库",
+  "icon": "🗂️",
+  "category": "效率与日常",
+  "sort_order": 35,
+  "version": "1.0.0",
+  "default_enabled": false,
+  "paired_agents": ["阿秘", "阿报", "阿课", "阿鸿"],
+  "quick_example": "存进资料库：门店退换货地址与配件安装螺丝规格 M3×8mm",
+  "description": "集中存放产品尺寸参数、国企汇报口径、课程介绍或常用地址，全体数字员工回答问题时优先参考。"
+}

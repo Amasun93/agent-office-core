@@ -1,0 +1,12 @@
+{
+  "id": "smart_devices",
+  "name": "智能设备中心",
+  "icon": "🏠",
+  "category": "智能连接与硬件",
+  "sort_order": 80,
+  "version": "1.0.0",
+  "default_enabled": false,
+  "paired_agents": ["阿台", "阿模", "阿嵌", "阿鸿"],
+  "quick_example": "看看3D打印机打到哪了 / 打开空气净化器",
+  "description": "支持米家手机扫码联动、拓竹/Klipper/OctoPrint 3D打印机实时盯盘（开打自动开净化器）、ESP32/鸿蒙硬件开关。"
+}

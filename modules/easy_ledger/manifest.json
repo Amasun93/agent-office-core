@@ -1,0 +1,12 @@
+{
+  "id": "easy_ledger",
+  "name": "随手记账本",
+  "icon": "💰",
+  "category": "经营与业务",
+  "sort_order": 40,
+  "version": "1.0.0",
+  "default_enabled": false,
+  "paired_agents": ["阿账"],
+  "quick_example": "记一笔：闲鱼卖出车改杯架收了168元",
+  "description": "不用懂会计科目，直接说“买了什么花多少钱 / 卖货收了多少钱”，自动统计本月收入、开销与净赚。"
+}

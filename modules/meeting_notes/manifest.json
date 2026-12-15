@@ -1,0 +1,12 @@
+{
+  "id": "meeting_notes",
+  "name": "会议与语音纪要",
+  "icon": "🎙️",
+  "category": "效率与日常",
+  "sort_order": 20,
+  "version": "1.0.0",
+  "default_enabled": false,
+  "paired_agents": ["阿秘", "阿报"],
+  "quick_example": "整理会议纪要：今天确认了下周先出鸿蒙端蓝牙原型，周五前做完3D打印支架样品",
+  "description": "粘贴语音转写或讨论记录，一句话自动提炼核心结论、待拍板卡点，并一键拆成待办事项。"
+}

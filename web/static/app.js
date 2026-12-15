@@ -21,6 +21,8 @@
     wizardStep: 1,
     wizardAutoShown: false,
     wizardSelectedTemplates: new Set(),
+    wizardSelectedPlugins: new Set(['meeting_notes', 'easy_ledger']),
+    chatDraftObj: null,
   };
 
   function esc(s) {
@@ -179,21 +181,8 @@
       });
     });
 
+    document.getElementById('chatRecruitForm').addEventListener('submit', submitChatRecruitPreview);
     document.getElementById('recruitForm').addEventListener('submit', submitRecruitForm);
-
-    // Memory actions
-    document.getElementById('memAgentSelect').addEventListener('change', (e) => {
-      state.memAgentId = e.target.value;
-      loadAgentMemoryView();
-    });
-    document.getElementById('memDistillBtn').addEventListener('click', async () => {
-      if (!state.memAgentId) return;
-      const res = await api(`/api/employees/${encodeURIComponent(state.memAgentId)}/reflect`, { method: 'POST' });
-      toast(res.distilled_count ? `已蒸馏生成 ${res.distilled_count} 条 Gherkin 记忆` : (res.message || '暂无待整理经历'));
-      loadAgentMemoryView();
-      loadAllMeta();
-    });
-    document.getElementById('memAddBtn').addEventListener('click', openAddMemoryModal);
 
     // Settings
     document.getElementById('saveLlmCfgBtn').addEventListener('click', saveLlmConfig);
@@ -207,7 +196,8 @@
     document.getElementById('appShell').classList.remove('hidden');
     document.getElementById('heroDisplayName').textContent = state.user.display_name || state.user.username;
     document.getElementById('topPresenceSelect').value = state.user.presence_status || 'office';
-    document.getElementById('mcpEndpointText').textContent = `POST ${location.origin}/mcp`;
+    const mcpEl = document.getElementById('mcpEndpointText');
+    if (mcpEl) mcpEl.textContent = `POST ${location.origin}/mcp`;
 
     await loadAllMeta();
     if (
@@ -238,6 +228,7 @@
       state.market = boot.market || [];
       state.officeSnap = boot.office || null;
       state.onboardingProgress = boot.onboarding_progress || null;
+      if (boot.plugins) state.plugins = boot.plugins;
 
       const sname = state.settings.studio_name || '我的数字工作室';
       document.getElementById('sideStudioName').textContent = sname;
@@ -247,25 +238,20 @@
       document.getElementById('kpiTicketCount').textContent = String((boot.office && boot.office.stats && boot.office.stats.awaiting_tickets) || 0);
       document.getElementById('kpiMemoryCount').textContent = String((boot.office && boot.office.stats && boot.office.stats.total_memories) || 0);
 
-      const appCnt = Number(boot.pending_approvals || 0);
-      const appBadge = document.getElementById('navApprovalBadge');
-      appBadge.textContent = String(appCnt);
-      appBadge.classList.toggle('hidden', appCnt === 0);
-
       renderOnboardingCard();
-      renderHomeWidgets();
       renderMarket();
       renderRoster();
-      populateMemAgentSelect();
     }
     if (pluginsRes.ok) {
       state.plugins = pluginsRes.plugins || [];
-      renderPluginNav();
-      renderHomeWidgets();
     }
+    renderPluginNav();
+    renderHomeWidgets();
+    if (state.currentTab === 'plugins') renderPluginMarket();
+
     if (llmRes.ok) {
       state.llmConfig = llmRes;
-      document.getElementById('kpiLlmStatus').textContent = llmRes.any_configured ? '已配置就绪' : '待配置 Key';
+      document.getElementById('kpiLlmStatus').textContent = llmRes.any_configured ? '已连好大脑' : '待填入密钥';
       document.getElementById('kpiLlmModel').textContent = `${llmRes.primary_slot.provider} · ${llmRes.primary_slot.model}`;
       updateCompactWarnBar();
       renderLlmSettings();
@@ -273,8 +259,9 @@
   }
 
   function renderPluginNav() {
+    const enabled = state.plugins.filter((p) => p.enabled);
     const slot = document.getElementById('pluginNavSlot');
-    slot.innerHTML = state.plugins.map((p) => `
+    slot.innerHTML = enabled.map((p) => `
       <button class="nav-btn ${state.currentTab === 'plugin:' + p.id ? 'active' : ''}" data-plugin="${esc(p.id)}">
         <span class="nav-main"><span>${esc(p.icon)}</span><span class="nav-lbl">${esc(p.name)}</span></span>
       </button>
@@ -285,6 +272,8 @@
         switchTab('plugin', btn.dataset.plugin);
       });
     });
+    const badge = document.getElementById('navPluginsBadge');
+    if (badge) badge.textContent = `${state.plugins.length}款`;
   }
 
   async function switchTab(tab, pluginId = '') {
@@ -298,12 +287,12 @@
     if (pane) pane.classList.remove('hidden');
 
     const titleMap = {
-      home: '✦ 首页 · 搜问中枢',
+      home: '✦ 首页 · 对话中枢',
       chatroom: '💬 消息与跨岗交接',
       office: '🏢 赛博办公室',
-      workforce: '👥 团队与数字人才市场',
-      memory: '🧠 Gherkin 记忆与高危审批',
-      settings: '⚙️ 模型与系统后台',
+      workforce: '👥 团队与人才市场（5大功能区）',
+      plugins: '🧩 插件市场（按需一键开启）',
+      settings: '⚙️ 系统与 AI 设置',
     };
     const pObj = state.plugins.find((x) => x.id === pluginId);
     document.getElementById('topTabTitle').textContent = pObj ? `${pObj.icon} ${pObj.name}` : (titleMap[tab] || '工作台');
@@ -314,9 +303,8 @@
     } else if (tab === 'office') {
       await refreshOfficeSnapshot();
       ensureOfficeStage();
-    } else if (tab === 'memory') {
-      await loadAgentMemoryView();
-      await loadApprovals();
+    } else if (tab === 'plugins') {
+      renderPluginMarket();
     } else if (tab === 'settings') {
       populateSysSettings();
     } else if (tab === 'plugin' && pluginId) {
@@ -324,11 +312,38 @@
     }
   }
 
+  async function askAgent(alias, promptText) {
+    let emp = state.employees.find((e) => e.alias === alias);
+    if (!emp) {
+      const tpl = state.market.find((t) => t.alias === alias);
+      if (tpl) {
+        const ob = await api('/api/market/onboard', { method: 'POST', body: { template_key: tpl.template_key } });
+        if (ob.ok && ob.employee) {
+          emp = ob.employee;
+          toast(`已自动请「${alias}」上岗！`);
+          await loadAllMeta();
+        }
+      }
+    }
+    if (!emp) {
+      toast(`未找到数字员工「${alias}」，请先在人才市场请他上岗`);
+      switchTab('workforce');
+      return;
+    }
+    state.activeRoomId = `dm:${state.user.username}:${emp.id}`;
+    await switchTab('chatroom');
+    const inp = document.getElementById('deskMsgInput');
+    if (inp && promptText) {
+      inp.value = promptText;
+      inp.focus();
+    }
+  }
+
   async function mountPlugin(pluginId) {
     const root = document.getElementById('pluginMountRoot');
     const pObj = state.plugins.find((x) => x.id === pluginId);
     if (!pObj || !pObj.has_panel) {
-      root.innerHTML = '<div class="bento-card">该插件暂无前端界面。</div>';
+      root.innerHTML = '<div class="bento-card">该插件暂无界面。</div>';
       return;
     }
     if (!window.AOC_PLUGINS || !window.AOC_PLUGINS[pluginId]) {
@@ -341,16 +356,127 @@
       });
     }
     if (window.AOC_PLUGINS && window.AOC_PLUGINS[pluginId]) {
-      await window.AOC_PLUGINS[pluginId].mount(root, { api, esc, toast });
+      await window.AOC_PLUGINS[pluginId].mount(root, { api, esc, toast, switchTab, askAgent });
     }
+  }
+
+  function renderPluginMarket() {
+    const root = document.getElementById('pluginMarketRoot');
+    if (!root) return;
+    const cats = Array.from(new Set(state.plugins.map((p) => p.category || '效率与日常')));
+
+    root.innerHTML = `
+      <div class="bento-card" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h2 style="margin:0;font-size:17px;">🧩 工作台插件市场（出厂全离线内置，一键即用）</h2>
+            <p class="muted" style="margin:4px 0 0;font-size:12.5px;">需要什么能力就开什么，不用就关掉，保持左侧菜单干干净净；也可以直接在首页说“打开某某插件”。</p>
+          </div>
+          <span class="badge-soft badge-blue">已开启 ${state.plugins.filter((p) => p.enabled).length} / ${state.plugins.length} 个</span>
+        </div>
+        <form id="pmQuickForm" style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+          <input id="pmQuickInp" class="inp" style="flex:1;min-width:220px;" placeholder="直接说想开/关哪个插件，比如：打开 AI 邮箱助手 / 开启智能设备中心" />
+          <button type="submit" class="btn btn-primary">一句话开关</button>
+        </form>
+      </div>
+      ${cats.map((cat) => {
+        const items = state.plugins.filter((p) => (p.category || '效率与日常') === cat);
+        return `
+          <div style="margin-bottom:16px;">
+            <div style="font-weight:700;font-size:15px;margin-bottom:10px;">${esc(cat)}</div>
+            <div class="cards-grid-3">
+              ${items.map((p) => {
+                const paired = (p.paired_agents || []).map((al) => {
+                  const active = state.employees.some((e) => e.alias === al);
+                  return active
+                    ? `<span class="badge-soft badge-green">${esc(al)} 在岗</span>`
+                    : `<button type="button" class="btn btn-sm btn-ghost" style="padding:2px 6px;height:22px;font-size:11px;" onclick="AOC.onboardMarketByAlias('${esc(al)}')">+ 请${esc(al)}上岗</button>`;
+                }).join(' ');
+                return `
+                  <div class="bento-card" style="display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+                    <div>
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                        <strong style="font-size:15.5px;">${esc(p.icon)} ${esc(p.name)}</strong>
+                        <span class="badge-soft ${p.enabled ? 'badge-green' : ''}">${p.enabled ? '已开启' : '未开启'}</span>
+                      </div>
+                      <p class="muted" style="font-size:12.5px;margin:8px 0;">${esc(p.description)}</p>
+                      ${p.live_summary ? `<div style="font-size:12px;padding:6px 8px;border-radius:8px;background:var(--bg);margin-bottom:6px;">${esc(p.live_summary)}</div>` : ''}
+                      ${p.quick_example ? `<div class="muted" style="font-size:11.5px;">💬 对阿秘说：“${esc(p.quick_example)}”</div>` : ''}
+                      ${paired ? `<div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;font-size:11.5px;">搭档：${paired}</div>` : ''}
+                    </div>
+                    <div style="display:flex;gap:8px;">
+                      ${p.enabled
+                        ? `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.switchTab('plugin','${esc(p.id)}')">打开使用 →</button>
+                           <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.togglePlugin('${esc(p.id)}', false)">收起</button>`
+                        : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.togglePlugin('${esc(p.id)}', true)">⚡ 开启插件</button>`}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }).join('')}
+    `;
+
+    const qf = root.querySelector('#pmQuickForm');
+    if (qf) {
+      qf.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const text = root.querySelector('#pmQuickInp').value.trim();
+        if (!text) return;
+        const targetEmp = state.employees.find((x) => x.alias === '阿秘') || state.employees[0];
+        if (!targetEmp) return;
+        const r = await api('/api/im/send', {
+          method: 'POST',
+          body: { room_id: `dm:${state.user.username}:${targetEmp.id}`, content: text },
+        });
+        if (r.ok) {
+          root.querySelector('#pmQuickInp').value = '';
+          const rec = (r.action_receipts && r.action_receipts[0]) || null;
+          toast(rec ? rec.title : '已处理');
+          await loadAllMeta();
+        }
+      });
+    }
+  }
+
+  async function togglePlugin(pid, enabled) {
+    const res = await api('/api/plugins/toggle', { method: 'POST', body: { plugin_id: pid, enabled } });
+    if (res.ok) {
+      state.plugins = res.plugins || [];
+      renderPluginNav();
+      renderHomeWidgets();
+      if (state.currentTab === 'plugins') renderPluginMarket();
+      toast(enabled ? `已开启「${res.plugin.name}」，可从左侧栏打开` : `已收起「${res.plugin.name}」`);
+    }
+  }
+
+  function renderReceiptPillsHtml(receipts) {
+    if (!receipts || !receipts.length) return '';
+    return receipts.map((r) => `
+      <button type="button" class="quick-pill" style="border-color:var(--primary);background:var(--primary-soft);color:var(--primary);font-weight:600;" onclick="AOC.switchTab('${esc(r.target_tab)}','${esc(r.plugin_id || '')}')">
+        <span>${esc(r.icon || '✅')} ${esc(r.title)}</span>
+        <span style="opacity:.8;font-weight:400;"> · ${esc(r.summary || '点击查看 →')}</span>
+      </button>
+    `).join('');
   }
 
   function renderHomeWidgets() {
     const pEl = document.getElementById('homePluginsList');
     if (pEl) {
-      pEl.innerHTML = state.plugins.length
-        ? state.plugins.map((p) => `<div style="padding:6px 0;border-bottom:1px solid var(--border);"><strong>${esc(p.icon)} ${esc(p.name)}</strong><div class="muted" style="font-size:12px;">${esc(p.description)}</div></div>`).join('')
-        : '暂无扩展插件';
+      const enabled = state.plugins.filter((p) => p.enabled);
+      pEl.innerHTML = enabled.length
+        ? enabled.map((p) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--border);">
+              <div>
+                <strong>${esc(p.icon)} ${esc(p.name)}</strong>
+                <div class="muted" style="font-size:12px;">${esc(p.live_summary || p.description)}</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.switchTab('plugin','${esc(p.id)}')">打开</button>
+            </div>
+          `).join('')
+        : '当前未开启插件，可点击右上角「去插件市场逛逛」开启日程、纪要、记账或智能设备。';
     }
     const lEl = document.getElementById('homeLoungePreview');
     if (lEl && state.officeSnap) {
@@ -359,7 +485,7 @@
         lEl.innerHTML = `<div style="font-weight:600;color:var(--text-1);margin-bottom:6px;">话题：${esc(dlg.topic)}</div>` +
           dlg.turns.slice(0, 3).map((t) => `<div style="margin-bottom:4px;"><strong>${esc(t.alias)}：</strong>${esc(t.text)}</div>`).join('');
       } else {
-        lEl.innerHTML = '茶水间当前安静待命（默认不偷跑后台 Token），可进入赛博办公室点击「☕ 开聊一次」。';
+        lEl.innerHTML = '茶水间当前安静待命（默认不偷跑后台额度），进办公室随时点「☕ 开聊一次」。';
       }
     }
   }
@@ -369,8 +495,11 @@
     const text = inp.value.trim();
     if (!text) return;
     const box = document.getElementById('homeReplyBox');
+    const recBox = document.getElementById('homeActionReceipts');
     box.classList.remove('hidden');
-    box.textContent = '正在调用认知记忆引擎与模型处理中...';
+    recBox.classList.add('hidden');
+    recBox.innerHTML = '';
+    box.textContent = '正在处理你的要求...';
 
     let targetEmp = state.employees.find((e) => e.alias === '阿秘') || state.employees[0];
     if (autoRoute) {
@@ -388,6 +517,10 @@
       return;
     }
     inp.value = '';
+    if (res.action_receipts && res.action_receipts.length) {
+      recBox.innerHTML = renderReceiptPillsHtml(res.action_receipts);
+      recBox.classList.remove('hidden');
+    }
     const reply = (res.replies && res.replies[0]) ? res.replies[0].content : '已收到';
     box.textContent = reply;
     loadAllMeta();
@@ -440,10 +573,9 @@
     const room = state.rooms.find((r) => r.id === state.activeRoomId);
     document.getElementById('deskRoomTitle').textContent = room ? room.title : '会话';
     document.getElementById('deskRoomSub').textContent = room && room.kind === 'group'
-      ? '群聊支持同时 @多个员工 按顺序接力（如 @阿模 @阿闲）'
-      : '1v1 私聊严格按当前账号隔离 · 对话含“记住”自动入经历';
+      ? '群里可同时 @多个员工 按顺序接力干活（例如 @阿模 @阿闲）'
+      : '1v1 私聊窗口 · 平时说“记住 / 下次注意”，员工会自动记住这条规矩';
 
-    // Render quick @ mention pills
     const mbar = document.getElementById('deskMentionBar');
     mbar.innerHTML = state.employees.map((e) => `
       <button type="button" class="quick-pill" style="padding:3px 9px;font-size:11.5px;" onclick="AOC.insertMention('${esc(e.alias)}')">@${esc(e.alias)}</button>
@@ -460,14 +592,16 @@
     scroll.innerHTML = (res.messages || []).map((m) => {
       const cls = m.sender_type === 'human' ? 'is-human' : (m.sender_type === 'system' ? 'is-system' : 'is-agent');
       if (cls === 'is-system') return `<div class="msg-row is-system">${esc(m.content)}</div>`;
+      const receipts = (m.meta && m.meta.action_receipts) || [];
       return `
         <div class="msg-row ${cls}">
           <div class="msg-meta">
             <span>${esc(m.sender_badge || '')} <strong>${esc(m.sender_name)}</strong></span>
             <span>${esc(m.created_at)}</span>
-            ${m.sender_type === 'agent' ? `<button type="button" class="btn btn-sm btn-ghost" style="height:22px;padding:0 6px;font-size:11px;" onclick="AOC.captureMsgEncounter('${esc(m.sender_id)}', '${esc(m.sender_name)}', '${esc(m.id)}')">🧠 记入经历</button>` : ''}
+            ${m.sender_type === 'agent' ? `<button type="button" class="btn btn-sm btn-ghost" style="height:22px;padding:0 6px;font-size:11px;" onclick="AOC.saveMsgRule('${esc(m.sender_id)}', '${esc(m.sender_name)}')">📌 记住这条做法</button>` : ''}
           </div>
           <div class="msg-bubble">${esc(m.content)}</div>
+          ${receipts.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">${renderReceiptPillsHtml(receipts)}</div>` : ''}
         </div>
       `;
     }).join('');
@@ -494,21 +628,24 @@
     inp.value = '';
     localStorage.removeItem('aoc.draft.' + state.activeRoomId);
     if (res.captured_encounters && res.captured_encounters.length) {
-      toast('已自动捕获为员工 Gherkin 经历');
+      toast('已自动记入该员工的工作经验本');
     }
     await loadRooms(true);
     await loadActiveRoomMessages();
+    loadAllMeta();
     document.getElementById('deskMsgsScroll').scrollTop = document.getElementById('deskMsgsScroll').scrollHeight;
   }
 
-  async function captureMsgEncounter(agentId, agentName, msgId) {
-    const note = prompt(`将这条对话经验记入「${agentName}」的 Gherkin 经历流水：`, '本次输出做法值得沉淀，后续同类场景复用');
+  async function saveMsgRule(agentId, agentName) {
+    const note = prompt(`把这次做法变成「${agentName}」的长期工作经验：`, '下次同类问题直接按刚才这套标准处理');
     if (!note) return;
-    const res = await api(`/api/employees/${encodeURIComponent(agentId)}/encounters`, {
+    const res = await api(`/api/employees/${encodeURIComponent(agentId)}/memories`, {
       method: 'POST',
-      body: { title: '对话经验收藏', raw_text: note, source_type: 'manual_bookmark' },
+      body: { title: note.slice(0, 24), content: note, tier: 'experience' },
     });
-    if (res.ok) toast('已写入员工 Encounter 经历流水');
+    if (res.queued_for_approval) toast('涉及重要底线改动，已送去经验本里等你确认');
+    else if (res.ok) toast('已记入员工工作经验本');
+    loadAllMeta();
   }
 
   async function loadTickets() {
@@ -517,7 +654,7 @@
     state.tickets = res.tickets || [];
     const el = document.getElementById('deskTicketsList');
     if (!state.tickets.length) {
-      el.innerHTML = '<div class="bento-card muted">暂无跨岗交接工单，点击右上角「+ 发起交接工单」给员工派单。</div>';
+      el.innerHTML = '<div class="bento-card muted">暂无交接任务单，可以在对话里说“给阿鸿派个单：…”或点右上角按钮发起。</div>';
       return;
     }
     el.innerHTML = state.tickets.map((t) => {
@@ -538,7 +675,7 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             ${t.status !== 'completed' ? `<button type="button" class="btn btn-sm btn-primary" onclick="AOC.actTicket('${esc(t.id)}','approve_complete')">✓ 确认通过结单</button>` : ''}
-            ${t.status !== 'completed' ? `<button type="button" class="btn btn-sm btn-danger" onclick="AOC.reworkTicket('${esc(t.id)}')">↩ 打回返工（沉淀教训）</button>` : ''}
+            ${t.status !== 'completed' ? `<button type="button" class="btn btn-sm btn-danger" onclick="AOC.reworkTicket('${esc(t.id)}')">↩ 打回返工（记住教训）</button>` : ''}
           </div>
         </div>
       `;
@@ -548,32 +685,32 @@
   async function actTicket(id, action, note = '') {
     const res = await api(`/api/tickets/${encodeURIComponent(id)}/action`, { method: 'POST', body: { action, note } });
     if (res.ok) {
-      toast(res.captured_encounter ? '已打回返工，并自动写入员工 Gherkin 教训' : '工单状态已更新');
+      toast(res.captured_encounter ? '已打回返工，并自动给这位员工记下一条避坑经验' : '工单状态已更新');
       loadTickets();
       loadAllMeta();
     }
   }
 
   function reworkTicket(id) {
-    const reason = prompt('请输入打回返工原因（将自动作为一条纠偏经历记入该员工记忆）：');
+    const reason = prompt('说说哪里没做好（会自动记入这位员工的工作经验，以后不再犯）：');
     if (reason === null) return;
-    actTicket(id, 'rework', reason || '需进一步完善核对');
+    actTicket(id, 'rework', reason || '需再核对一遍细节');
   }
 
   function openNewGroupModal() {
     openModal(`
-      <h3 style="margin:0 0 12px;">+ 新建多员工协作群</h3>
+      <h3 style="margin:0 0 12px;">+ 新建多员工讨论群</h3>
       <form id="newGrpForm" style="display:flex;flex-direction:column;gap:12px;">
-        <input id="ngTitle" class="inp" placeholder="群名称（例如：车载改装品上架专班）" required />
+        <input id="ngTitle" class="inp" placeholder="起个群名（例如：车改配件上架专班）" required />
         <div>
-          <div class="muted" style="font-size:12px;margin-bottom:6px;">选择加入群聊的数字员工：</div>
+          <div class="muted" style="font-size:12px;margin-bottom:6px;">拉哪些数字员工进群：</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             ${state.employees.map((e) => `<label style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border:1px solid var(--hairline);border-radius:8px;font-size:12.5px;"><input type="checkbox" name="m" value="${esc(e.id)}" checked /> ${esc(e.badge_icon)} ${esc(e.alias)}</label>`).join('')}
           </div>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;">
           <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">取消</button>
-          <button type="submit" class="btn btn-primary">创建群聊</button>
+          <button type="submit" class="btn btn-primary">拉群开聊</button>
         </div>
       </form>
     `);
@@ -592,35 +729,35 @@
 
   function openNewTicketModal() {
     openModal(`
-      <h3 style="margin:0 0 12px;">+ 发起跨岗交接工单</h3>
+      <h3 style="margin:0 0 12px;">+ 一句话交代任务单</h3>
       <form id="newTktForm" style="display:flex;flex-direction:column;gap:12px;">
-        <input id="ntTitle" class="inp" placeholder="工单标题（例如：审核新款支架闲鱼上架详情页）" required />
         <div>
-          <label class="muted" style="font-size:12px;">接收负责员工</label>
+          <label class="muted" style="font-size:12px;">交给谁办</label>
           <select id="ntTo" class="inp">
             ${state.employees.map((e) => `<option value="${esc(e.id)}">${esc(e.badge_icon)} ${esc(e.alias)} · ${esc(e.title)}</option>`).join('')}
           </select>
         </div>
-        <textarea id="ntDetail" class="textarea" rows="3" placeholder="具体交接要求与验收标准..." required></textarea>
+        <textarea id="ntDetail" class="textarea" rows="3" placeholder="直接说要他干什么、做完做到什么程度..." required></textarea>
         <div style="display:flex;justify-content:flex-end;gap:8px;">
           <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">取消</button>
-          <button type="submit" class="btn btn-primary">提交工单</button>
+          <button type="submit" class="btn btn-primary">交给他办</button>
         </div>
       </form>
     `);
     document.getElementById('newTktForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      const detail = document.getElementById('ntDetail').value.trim();
       const res = await api('/api/tickets', {
         method: 'POST',
         body: {
-          title: document.getElementById('ntTitle').value.trim(),
+          title: detail.slice(0, 28) || '任务交接单',
           to_agent: document.getElementById('ntTo').value,
-          detail: document.getElementById('ntDetail').value.trim(),
+          detail,
         },
       });
       if (res.ok) {
         closeModal();
-        toast('交接工单已创建');
+        toast('任务单已发出');
         loadTickets();
         loadAllMeta();
       }
@@ -695,18 +832,18 @@
           <div style="flex:1;min-width:0;">
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
               <span class="badge-soft">${esc(actor.department || '')}</span>
-              <span class="badge-soft badge-blue num">记忆 ${esc(actor.memory_count)} 条</span>
+              <span class="badge-soft badge-blue num">${esc(actor.memory_count)} 条经验</span>
             </div>
             <h3 style="margin:6px 0 2px;">${esc(actor.badge_icon || '')} ${esc(actor.alias)}（${esc(actor.real_name || actor.alias)}）</h3>
             <div class="muted" style="font-size:13px;">${esc(actor.title)}</div>
           </div>
         </div>
         <div style="margin-top:14px;padding:12px;border-radius:12px;background:var(--bg);font-size:13px;">
-          <strong>职责范围：</strong>${esc(actor.duties)}
+          <strong>他能帮你干啥：</strong>${esc(actor.duties)}
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
-          <button type="button" class="btn btn-tonal" onclick="AOC.closeModal();AOC.jumpToEmpMemory('${esc(actor.id)}')">🧠 看 Gherkin 记忆</button>
-          <button type="button" class="btn btn-primary" onclick="AOC.closeModal();AOC.openDmWith('${esc(actor.id)}')">💬 发起私聊</button>
+          <button type="button" class="btn btn-tonal" onclick="AOC.openEmpMemoryModal('${esc(actor.id)}')">📒 查看工作经验</button>
+          <button type="button" class="btn btn-primary" onclick="AOC.closeModal();AOC.openDmWith('${esc(actor.id)}')">💬 直接找他聊</button>
         </div>
       `);
     }
@@ -721,45 +858,164 @@
     switchTab('chatroom');
   }
 
-  function jumpToEmpMemory(agentId) {
-    state.memAgentId = agentId;
-    switchTab('memory');
+  function openFirstEmpMemory() {
+    if (state.employees.length) openEmpMemoryModal(state.employees[0].id);
   }
 
-  /* ==================== Workforce & Digital Talent Market ==================== */
+  /* ==================== Plain-Language Working Experience Modal ==================== */
+  async function openEmpMemoryModal(agentId) {
+    state.memAgentId = agentId || (state.employees[0] && state.employees[0].id) || '';
+    if (!state.memAgentId) return;
+    openModal('<div style="padding:20px;text-align:center;" class="muted">正在打开工作经验本...</div>');
+    const [memRes, appRes] = await Promise.all([
+      api(`/api/employees/${encodeURIComponent(state.memAgentId)}/memories`),
+      api('/api/approvals'),
+    ]);
+    const emp = state.employees.find((e) => e.id === state.memAgentId) || { alias: '员工', badge_icon: '📒', title: '' };
+    const mems = (memRes && memRes.memories) || [];
+    const pendingApps = ((appRes && appRes.items) || []).filter((a) => a.status === 'pending' && a.agent_id === state.memAgentId);
+
+    openModal(`
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+        <div>
+          <h3 style="margin:0;font-size:17px;">📒 ${esc(emp.badge_icon)} ${esc(emp.alias)} 的工作经验本</h3>
+          <div class="muted" style="font-size:12px;margin-top:2px;">记录他已经学会的规矩和习惯，平时聊天也会自动更新</div>
+        </div>
+        <select id="modalMemEmpSel" class="inp" style="height:32px;width:auto;">
+          ${state.employees.map((e) => `<option value="${esc(e.id)}" ${e.id === state.memAgentId ? 'selected' : ''}>${esc(e.badge_icon)} ${esc(e.alias)} (${e.memory_count})</option>`).join('')}
+        </select>
+      </div>
+
+      <form id="modalTeachMemForm" style="display:flex;gap:8px;margin-bottom:14px;">
+        <input id="modalTeachInp" class="inp" placeholder="直接输一句话教「${esc(emp.alias)}」新规矩（回车即记住，例如：每次汇报先写三条结论）" required />
+        <button type="submit" class="btn btn-primary btn-sm" style="white-space:nowrap;">记住这条</button>
+      </form>
+
+      ${pendingApps.length ? `
+        <div style="padding:10px 12px;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;margin-bottom:12px;">
+          <strong style="font-size:13px;color:#c2410c;">⚠️ 有涉及工作底线的修改待你点一下确认：</strong>
+          ${pendingApps.map((a) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;font-size:12.5px;">
+              <span>${esc(a.summary)}</span>
+              <div style="display:flex;gap:6px;flex-shrink:0;">
+                <button type="button" class="btn btn-sm btn-primary" onclick="AOC.decideApprovalModal('${esc(a.id)}','approve')">允许</button>
+                <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.decideApprovalModal('${esc(a.id)}','reject')">拒绝</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      <div style="display:flex;flex-direction:column;gap:10px;max-height:420px;overflow-y:auto;">
+        ${mems.map((m) => `
+          <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--hairline);background:var(--bg);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div>
+                <span class="badge-soft ${m.tier === 'principle' ? 'badge-blue' : ''}">${esc(m.tier_label)}</span>
+                <span class="badge-soft">${esc(m.origin_label)}</span>
+                <strong style="margin-left:6px;font-size:14px;">${esc(m.title)}</strong>
+              </div>
+              <button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.deleteMemoryModal('${esc(m.id)}')">忘掉这条</button>
+            </div>
+            <div style="font-size:12.5px;color:var(--text-2);margin-top:8px;line-height:1.55;">
+              <div><strong>遇到什么情况：</strong>${esc(m.plain_scene || m.title)}</div>
+              <div style="margin-top:3px;"><strong>他会怎么做：</strong>${esc(m.plain_rule || '')}</div>
+            </div>
+          </div>
+        `).join('') || '<div class="muted" style="text-align:center;padding:20px;">还没有记录工作经验，在上面写一句话教他吧。</div>'}
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+        <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">关闭</button>
+      </div>
+    `);
+
+    const sel = document.getElementById('modalMemEmpSel');
+    if (sel) sel.addEventListener('change', (e) => openEmpMemoryModal(e.target.value));
+    const form = document.getElementById('modalTeachMemForm');
+    if (form) {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const txt = document.getElementById('modalTeachInp').value.trim();
+        if (!txt) return;
+        const r = await api(`/api/employees/${encodeURIComponent(state.memAgentId)}/memories`, {
+          method: 'POST',
+          body: { title: txt.slice(0, 24), content: txt, tier: 'experience' },
+        });
+        toast(r.queued_for_approval ? '涉及重要底线，请在上方黄色提示框确认' : '已记住这条新规矩');
+        await loadAllMeta();
+        openEmpMemoryModal(state.memAgentId);
+      });
+    }
+  }
+
+  async function deleteMemoryModal(memId) {
+    const res = await api(`/api/employees/${encodeURIComponent(state.memAgentId)}/memories/${encodeURIComponent(memId)}/deactivate`, { method: 'POST' });
+    toast(res.queued_for_approval ? '出厂自带底线需要在上方确认后才能删' : '已让这位员工忘掉这条规矩');
+    await loadAllMeta();
+    openEmpMemoryModal(state.memAgentId);
+  }
+
+  async function decideApprovalModal(id, decision) {
+    const res = await api(`/api/approvals/${encodeURIComponent(id)}/decide`, { method: 'POST', body: { decision } });
+    if (res.ok) toast(decision === 'approve' ? '已确认生效' : '已拒绝修改');
+    await loadAllMeta();
+    openEmpMemoryModal(state.memAgentId);
+  }
+
+  /* ==================== Workforce & 5-Zone Talent Market ==================== */
   function renderMarket() {
-    const items = state.market.filter((t) => !t.boot_core);
-    const cats = ['all'].concat(Array.from(new Set(items.map((x) => x.category))));
+    const cats = ['all'].concat(Array.from(new Set(state.market.map((x) => x.category))));
     document.getElementById('marketCatPills').innerHTML = cats.map((c) => `
       <button type="button" class="quick-pill ${state.marketCat === c ? 'badge-blue' : ''}" onclick="AOC.setMarketCat('${esc(c)}')">
-        ${c === 'all' ? '全部模板 (' + items.length + ')' : esc(c)}
+        ${c === 'all' ? `全部功能区 (${state.market.length}人)` : esc(c)}
       </button>
     `).join('');
 
-    const visible = state.marketCat === 'all' ? items : items.filter((x) => x.category === state.marketCat);
-    document.getElementById('marketGrid').innerHTML = visible.map((t) => `
-      <div class="bento-card" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
-        <div>
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+    const visibleCats = state.marketCat === 'all' ? cats.slice(1) : [state.marketCat];
+    const container = document.getElementById('marketZoneContainer');
+    container.innerHTML = visibleCats.map((cat) => {
+      const group = state.market.filter((t) => t.category === cat);
+      if (!group.length) return '';
+      const head = group[0];
+      const unHiredKeys = group.filter((t) => !t.boot_core && !t.onboarded).map((t) => t.template_key);
+      return `
+        <div class="bento-card" style="background:#fff;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
             <div>
-              <span class="badge-soft">${esc(t.category)}</span>
-              <h3 style="margin:8px 0 2px;font-size:16px;">${esc(t.badge_icon)} ${esc(t.alias)}（${esc(t.real_name)}）</h3>
-              <div style="font-size:12.5px;color:var(--accent);font-weight:600;">${esc(t.title)}</div>
+              <strong style="font-size:16px;">${esc(head.zone_icon || '✨')} ${esc(cat)}</strong>
+              <div class="muted" style="font-size:12.5px;margin-top:2px;">${esc(head.zone_desc || '')}</div>
             </div>
-            <span class="badge-soft ${t.onboarded ? 'badge-green' : ''}">${t.onboarded ? '✓ 已上岗' : '可一键上岗'}</span>
+            ${unHiredKeys.length
+              ? `<button type="button" class="btn btn-sm btn-primary" onclick="AOC.onboardBatchZone('${esc(cat)}')">⚡ 一键配齐本区 (${unHiredKeys.length}人)</button>`
+              : '<span class="badge-soft badge-green">本区已配齐</span>'}
           </div>
-          <p class="muted" style="font-size:12.5px;margin:10px 0 6px;">${esc(t.tagline)}</p>
-          <div class="muted" style="font-size:11.5px;">预装 <strong class="num">${t.memory_seed_count}</strong> 条 Gherkin 专业认知记忆</div>
+          <div class="cards-grid-3">
+            ${group.map((t) => `
+              <div style="padding:14px;border-radius:14px;border:1px solid var(--hairline);background:var(--bg);display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                    <div>
+                      <strong style="font-size:15.5px;">${esc(t.badge_icon)} ${esc(t.alias)}（${esc(t.real_name)}）</strong>
+                      <div style="font-size:12.5px;color:var(--primary);font-weight:600;margin-top:2px;">${esc(t.title)}</div>
+                    </div>
+                    <span class="badge-soft ${t.onboarded ? 'badge-green' : ''}">${t.boot_core ? '出厂自带' : (t.onboarded ? '✓ 已上岗' : '一键上岗')}</span>
+                  </div>
+                  <p class="muted" style="font-size:12.5px;margin:8px 0 4px;">${esc(t.tagline)}</p>
+                  <div class="muted" style="font-size:11.5px;">自带 <strong class="num">${t.memory_seed_count}</strong> 条行家工作经验</div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  ${t.onboarded
+                    ? `<button type="button" class="btn btn-sm btn-tonal" style="flex:1;" onclick="AOC.openDmWithAlias('${esc(t.alias)}')">💬 找他干活</button>`
+                    : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.onboardMarket('${esc(t.template_key)}')">⚡ 一键上岗</button>`}
+                  <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.previewMarketTemplate('${esc(t.template_key)}')">看本领</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;">
-          ${t.onboarded
-            ? `<button type="button" class="btn btn-sm btn-tonal" style="flex:1;" onclick="AOC.openDmWithAlias('${esc(t.alias)}')">💬 去聊天</button>`
-            : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="AOC.onboardMarket('${esc(t.template_key)}')">⚡ 一键上岗</button>`
-          }
-          <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.previewMarketTemplate('${esc(t.template_key)}')">详情</button>
-        </div>
-      </div>
-    `).join('');
+      `;
+    }).join('');
   }
 
   function setMarketCat(cat) {
@@ -770,8 +1026,24 @@
   async function onboardMarket(templateKey) {
     const res = await api('/api/market/onboard', { method: 'POST', body: { template_key: templateKey } });
     if (!res.ok) return toast(res.error || '上岗失败');
-    toast(`「${res.employee.alias}」已入驻赛博办公室并向你打招呼！`);
+    toast(`「${res.employee.alias}」已入驻办公室并向你打招呼！`);
     await loadAllMeta();
+  }
+
+  async function onboardMarketByAlias(alias) {
+    const tpl = state.market.find((t) => t.alias === alias);
+    if (!tpl) return toast(`未找到 ${alias}`);
+    await onboardMarket(tpl.template_key);
+  }
+
+  async function onboardBatchZone(catName) {
+    const keys = state.market.filter((t) => t.category === catName && !t.boot_core && !t.onboarded).map((t) => t.template_key);
+    if (!keys.length) return;
+    const res = await api('/api/market/onboard-batch', { method: 'POST', body: { template_keys: keys } });
+    if (res.ok) {
+      toast(`「${catName}」${res.count} 位新员工已一键配齐上岗！`);
+      await loadAllMeta();
+    }
   }
 
   function openDmWithAlias(alias) {
@@ -782,17 +1054,25 @@
   function previewMarketTemplate(tkey) {
     const t = state.market.find((x) => x.template_key === tkey);
     if (!t) return;
+    const plainMems = t.plain_memories || [];
     openModal(`
       <h3 style="margin:0 0 4px;">${esc(t.badge_icon)} ${esc(t.alias)}（${esc(t.real_name)}）· ${esc(t.title)}</h3>
-      <div class="muted" style="font-size:12.5px;margin-bottom:12px;">部门：${esc(t.department)} · 分类：${esc(t.category)}</div>
-      <div style="font-size:13px;margin-bottom:8px;"><strong>职业灵魂锚点：</strong>${esc(t.soul_anchor)}</div>
-      <div style="font-size:13px;margin-bottom:8px;"><strong>职责：</strong>${esc(t.duties)}</div>
-      <div style="font-size:13px;margin-bottom:12px;color:var(--red);"><strong>红线：</strong>${esc(t.red_lines)}</div>
-      <div style="font-weight:600;font-size:13px;margin-bottom:6px;">预装 Gherkin 记忆包：</div>
-      ${(t.memories || []).map((m) => `<pre class="gherkin-pre">${esc(m.gherkin)}</pre>`).join('')}
+      <div class="muted" style="font-size:12.5px;margin-bottom:12px;">所在功能区：${esc(t.category)} · 部门：${esc(t.department)}</div>
+      <div style="font-size:13px;margin-bottom:8px;"><strong>做事风格：</strong>${esc(t.soul_anchor)}</div>
+      <div style="font-size:13px;margin-bottom:8px;"><strong>主要能帮你：</strong>${esc(t.duties)}</div>
+      <div style="font-size:13px;margin-bottom:12px;color:var(--red);"><strong>绝不越界：</strong>${esc(t.red_lines)}</div>
+      <div style="font-weight:600;font-size:13px;margin-bottom:6px;">出厂自带工作经验：</div>
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto;">
+        ${plainMems.map((m) => `
+          <div style="padding:10px 12px;border-radius:10px;background:var(--bg);font-size:12.5px;">
+            <strong>${esc(m.title)}</strong> <span class="badge-soft">${esc(m.tier_label)}</span>
+            <div class="muted" style="margin-top:4px;">${esc(m.plain_scene)} → ${esc(m.plain_rule)}</div>
+          </div>
+        `).join('')}
+      </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
         <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">关闭</button>
-        ${t.onboarded ? '' : `<button type="button" class="btn btn-primary" onclick="AOC.closeModal();AOC.onboardMarket('${esc(t.template_key)}')">⚡ 一键上岗</button>`}
+        ${t.onboarded ? '' : `<button type="button" class="btn btn-primary" onclick="AOC.closeModal();AOC.onboardMarket('${esc(t.template_key)}')">⚡ 立即上岗</button>`}
       </div>
     `);
   }
@@ -803,7 +1083,7 @@
         <div>
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <span class="badge-soft">${esc(e.department_name)}</span>
-            <span class="badge-soft badge-blue num">${e.memory_count} 条记忆</span>
+            <span class="badge-soft badge-blue num">${e.memory_count} 条经验</span>
           </div>
           <h3 style="margin:8px 0 2px;font-size:16px;">${esc(e.badge_icon)} ${esc(e.alias)}（${esc(e.real_name)}）</h3>
           <div class="muted" style="font-size:12.5px;">${esc(e.title)}</div>
@@ -811,12 +1091,68 @@
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openDmWith('${esc(e.id)}')">💬 对话</button>
-          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.jumpToEmpMemory('${esc(e.id)}')">🧠 记忆</button>
-          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.exportTemplate('${esc(e.id)}')">📤 导出模板</button>
-          ${['阿秘','阿招'].includes(e.alias) ? '' : `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.archiveEmp('${esc(e.id)}','${esc(e.alias)}')">卸岗</button>`}
+          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.openEmpMemoryModal('${esc(e.id)}')">📒 工作经验</button>
+          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.exportTemplate('${esc(e.id)}')">📤 分享给朋友</button>
+          ${['阿秘', '阿招'].includes(e.alias) ? '' : `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.archiveEmp('${esc(e.id)}','${esc(e.alias)}')">停用</button>`}
         </div>
       </div>
     `).join('');
+  }
+
+  function fillChatRecruit(txt) {
+    const inp = document.getElementById('chatRecruitInp');
+    if (inp) {
+      inp.value = txt;
+      inp.focus();
+    }
+  }
+
+  async function submitChatRecruitPreview(e) {
+    e.preventDefault();
+    const promptText = document.getElementById('chatRecruitInp').value.trim();
+    if (!promptText) return;
+    const btn = document.getElementById('chatRecruitGenBtn');
+    btn.disabled = true;
+    btn.textContent = '阿招正在安排岗位...';
+    const res = await api('/api/workforce/chat-recruit', {
+      method: 'POST',
+      body: { prompt: promptText, confirm: false },
+    });
+    btn.disabled = false;
+    btn.textContent = '✨ 让阿招生成新员工';
+    if (!res.ok || !res.draft) return toast(res.error || '生成失败');
+    state.chatDraftObj = res.draft;
+    const d = res.draft;
+    const box = document.getElementById('chatRecruitDraftBox');
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <strong style="font-size:15px;">${esc(d.badge_icon)} 候选人：${esc(d.alias)}（${esc(d.real_name)}）· ${esc(d.title)}</strong>
+        <span class="badge-soft badge-blue">${esc(d.department)}</span>
+      </div>
+      <div style="font-size:13px;margin-bottom:6px;"><strong>他帮你干啥：</strong>${esc(d.goal)}</div>
+      <div style="font-size:12.5px;margin-bottom:6px;"><strong>做事风格：</strong>${esc(d.soul_anchor)}</div>
+      <div style="font-size:12.5px;color:var(--red);margin-bottom:12px;"><strong>重要红线：</strong>${esc(d.red_lines)}</div>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-primary" onclick="AOC.confirmChatRecruit()">✓ 确认入职并落座办公室</button>
+        <button type="button" class="btn btn-tonal" onclick="document.getElementById('chatRecruitDraftBox').classList.add('hidden')">再改改描述</button>
+      </div>
+    `;
+  }
+
+  async function confirmChatRecruit() {
+    if (!state.chatDraftObj) return;
+    const res = await api('/api/workforce/recruit', {
+      method: 'POST',
+      body: Object.assign({ use_llm_polish: false }, state.chatDraftObj),
+    });
+    if (!res.ok) return toast(res.error || '入职失败');
+    toast(`「${res.employee.alias}」已正式落座办公室！`);
+    document.getElementById('chatRecruitInp').value = '';
+    document.getElementById('chatRecruitDraftBox').classList.add('hidden');
+    state.chatDraftObj = null;
+    await loadAllMeta();
+    document.querySelector('#wfSubSeg .seg-btn[data-sub="roster"]').click();
   }
 
   async function submitRecruitForm(e) {
@@ -836,8 +1172,8 @@
         use_llm_polish: document.getElementById('recUseLlm').checked,
       },
     });
-    if (!res.ok) return toast(res.error || '建岗失败');
-    toast(`新员工「${res.employee.alias}」已建岗落座！`);
+    if (!res.ok) return toast(res.error || '创建失败');
+    toast(`新员工「${res.employee.alias}」已落座！`);
     e.target.reset();
     await loadAllMeta();
     document.querySelector('#wfSubSeg .seg-btn[data-sub="roster"]').click();
@@ -848,23 +1184,23 @@
     if (!res.ok) return;
     const jsonStr = JSON.stringify(res.template, null, 2);
     openModal(`
-      <h3 style="margin:0 0 8px;">📤 导出可复用岗位模板 (.json)</h3>
-      <p class="muted" style="font-size:12.5px;margin:0 0 10px;">包含角色人设与已沉淀的 Gherkin 记忆，可分享给其他使用 AgentOffice Core 的朋友导入。</p>
-      <textarea id="expTplJson" class="textarea" rows="12" style="font-family:var(--font-mono);font-size:12px;">${esc(jsonStr)}</textarea>
+      <h3 style="margin:0 0 8px;">📤 分享数字员工卡片</h3>
+      <p class="muted" style="font-size:12.5px;margin:0 0 10px;">复制下面这串内容发给朋友，他在人才市场点「导入朋友分享的员工」就能直接用。</p>
+      <textarea id="expTplJson" class="textarea" rows="11" style="font-family:var(--font-mono);font-size:12px;">${esc(jsonStr)}</textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
         <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">关闭</button>
-        <button type="button" class="btn btn-primary" onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('expTplJson').value);AOC.toast('已复制到剪贴板')">复制 JSON</button>
+        <button type="button" class="btn btn-primary" onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('expTplJson').value);AOC.toast('已复制')">复制发给朋友</button>
       </div>
     `);
   }
 
   function openImportTemplateModal() {
     openModal(`
-      <h3 style="margin:0 0 8px;">📥 导入岗位模板 JSON 一键上岗</h3>
-      <textarea id="impTplJson" class="textarea" rows="10" placeholder="粘贴他人导出的岗位模板 JSON..."></textarea>
+      <h3 style="margin:0 0 8px;">📥 导入朋友分享的员工</h3>
+      <textarea id="impTplJson" class="textarea" rows="10" placeholder="粘贴朋友发来的员工配置代码..."></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
         <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">取消</button>
-        <button type="button" class="btn btn-primary" onclick="AOC.submitImportTemplate()">导入并上岗</button>
+        <button type="button" class="btn btn-primary" onclick="AOC.submitImportTemplate()">导入并立即上岗</button>
       </div>
     `);
   }
@@ -878,147 +1214,15 @@
       toast(`已成功导入「${res.employee.alias}」`);
       loadAllMeta();
     } catch {
-      toast('JSON 格式无效，请检查');
+      toast('内容格式不对，请完整复制粘贴');
     }
   }
 
   async function archiveEmp(agentId, alias) {
-    if (!confirm(`确定将「${alias}」卸岗归档吗？历史记忆与对话仍保留在库中。`)) return;
+    if (!confirm(`确定先让「${alias}」下岗休息吗？历史对话和经验依然留着，随时可以再请回来。`)) return;
     const res = await api(`/api/employees/${encodeURIComponent(agentId)}/archive`, { method: 'POST' });
     if (res.ok) {
-      toast(`已将「${alias}」卸岗`);
-      loadAllMeta();
-    }
-  }
-
-  /* ==================== Gherkin Memory & Approvals ==================== */
-  function populateMemAgentSelect() {
-    const sel = document.getElementById('memAgentSelect');
-    if (!sel) return;
-    sel.innerHTML = state.employees.map((e) => `<option value="${esc(e.id)}">${esc(e.badge_icon)} ${esc(e.alias)} (${e.memory_count})</option>`).join('');
-    if (!state.memAgentId || !state.employees.some((e) => e.id === state.memAgentId)) {
-      state.memAgentId = state.employees[0] ? state.employees[0].id : '';
-    }
-    sel.value = state.memAgentId;
-  }
-
-  async function loadAgentMemoryView() {
-    if (!state.memAgentId) return;
-    const res = await api(`/api/employees/${encodeURIComponent(state.memAgentId)}/memories`);
-    if (!res.ok) return;
-    const edgesEl = document.getElementById('memEdgesBox');
-    edgesEl.innerHTML = (res.edges || []).slice(0, 12).map((ed) => `
-      <span class="badge-soft">${esc(ed.concept_a)} ↔ ${esc(ed.concept_b)} <span class="num">${Number(ed.weight).toFixed(1)}</span></span>
-    `).join('') || '<span class="muted" style="font-size:12px;">暂无概念关联网边</span>';
-
-    const listEl = document.getElementById('memListContainer');
-    const mems = res.memories || [];
-    listEl.innerHTML = mems.map((m) => `
-      <div style="padding:12px;border-radius:12px;border:1px solid var(--hairline);background:#fff;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <div>
-            <span class="badge-soft ${m.tier === 'principle' ? 'badge-blue' : ''}">${esc(m.tier_label)}</span>
-            <span class="badge-soft">${esc(m.origin_label)}</span>
-            <strong style="margin-left:4px;">${esc(m.title)}</strong>
-          </div>
-          <button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.deleteMemory('${esc(m.id)}')">停用</button>
-        </div>
-        <pre class="gherkin-pre">${esc(m.gherkin_text)}</pre>
-      </div>
-    `).join('') || '<div class="muted">暂无记忆条目</div>';
-
-    const encEl = document.getElementById('encounterListContainer');
-    const encs = res.encounters || [];
-    encEl.innerHTML = encs.slice(0, 8).map((en) => `
-      <div style="padding:9px 11px;border-radius:10px;background:var(--bg);font-size:12.5px;">
-        <div style="display:flex;justify-content:space-between;gap:6px;">
-          <strong>${esc(en.title)}</strong>
-          <span class="badge-soft ${en.consumed_by_id ? 'badge-green' : 'badge-amber'}">${en.consumed_by_id ? '已蒸馏' : '待整理'}</span>
-        </div>
-        <div class="muted" style="font-size:11.5px;margin-top:3px;">${esc(en.created_at)}</div>
-      </div>
-    `).join('') || '<div class="muted" style="font-size:12.5px;">暂无新增工作经历</div>';
-  }
-
-  function openAddMemoryModal() {
-    openModal(`
-      <h3 style="margin:0 0 10px;">+ 新增 Gherkin 认知记忆</h3>
-      <form id="addMemForm" style="display:flex;flex-direction:column;gap:10px;">
-        <select id="amTier" class="inp">
-          <option value="procedure">标准做法 (Procedure)</option>
-          <option value="principle">核心原则 (Principle)</option>
-          <option value="experience">经验洞察 (Experience)</option>
-        </select>
-        <input id="amTitle" class="inp" placeholder="记忆标题" required />
-        <textarea id="amContent" class="textarea" rows="5" placeholder="可直接写 Gherkin (Feature/Scenario/Given/When/Then) 或直接写自然语言规则（系统自动转 Gherkin）" required></textarea>
-        <div style="display:flex;justify-content:flex-end;gap:8px;">
-          <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">取消</button>
-          <button type="submit" class="btn btn-primary">保存记忆</button>
-        </div>
-      </form>
-    `);
-    document.getElementById('addMemForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const res = await api(`/api/employees/${encodeURIComponent(state.memAgentId)}/memories`, {
-        method: 'POST',
-        body: {
-          tier: document.getElementById('amTier').value,
-          title: document.getElementById('amTitle').value.trim(),
-          content: document.getElementById('amContent').value.trim(),
-        },
-      });
-      closeModal();
-      if (res.queued_for_approval) {
-        toast('命中高危边界，已提交至右侧审批台等待确认');
-      } else if (res.ok) {
-        toast('已写入 Gherkin 记忆');
-      }
-      loadAgentMemoryView();
-      loadApprovals();
-      loadAllMeta();
-    });
-  }
-
-  async function deleteMemory(memId) {
-    const res = await api(`/api/employees/${encodeURIComponent(state.memAgentId)}/memories/${encodeURIComponent(memId)}/deactivate`, { method: 'POST' });
-    if (res.queued_for_approval) {
-      toast('岗位原型种子记忆禁止直接遗忘，已送入审批台');
-    } else if (res.ok) {
-      toast('记忆已停用');
-    }
-    loadAgentMemoryView();
-    loadApprovals();
-    loadAllMeta();
-  }
-
-  async function loadApprovals() {
-    const res = await api('/api/approvals');
-    if (!res.ok) return;
-    const el = document.getElementById('approvalListContainer');
-    const list = res.items || [];
-    el.innerHTML = list.length ? list.map((a) => `
-      <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-          <span class="badge-soft ${a.status === 'pending' ? 'badge-amber' : (a.status === 'approved' ? 'badge-green' : '')}">${esc(a.status)}</span>
-          <span class="muted" style="font-size:11.5px;">${esc(a.created_at)}</span>
-        </div>
-        <div style="font-weight:600;font-size:13px;margin:6px 0;">${esc(a.summary)}</div>
-        ${a.status === 'pending' ? `
-          <div style="display:flex;gap:8px;">
-            <button type="button" class="btn btn-sm btn-primary" onclick="AOC.decideApproval('${esc(a.id)}','approve')">批准生效</button>
-            <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.decideApproval('${esc(a.id)}','reject')">驳回</button>
-          </div>
-        ` : ''}
-      </div>
-    `).join('') : '<div class="muted" style="font-size:12.5px;">暂无待审批的高危记忆变更</div>';
-  }
-
-  async function decideApproval(id, decision) {
-    const res = await api(`/api/approvals/${encodeURIComponent(id)}/decide`, { method: 'POST', body: { decision } });
-    if (res.ok) {
-      toast(decision === 'approve' ? '已批准并生效' : '已驳回请求');
-      loadApprovals();
-      loadAgentMemoryView();
+      toast(`已让「${alias}」下岗休息`);
       loadAllMeta();
     }
   }
@@ -1047,15 +1251,15 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
           <div>
             <strong>${esc(p.name)}</strong>
-            <span class="badge-soft ${p.configured ? 'badge-green' : ''}" style="margin-left:4px;">${p.configured ? '已配置' : esc(p.badge)}</span>
+            <span class="badge-soft ${p.configured ? 'badge-green' : ''}" style="margin-left:4px;">${p.configured ? '已连通' : esc(p.badge)}</span>
           </div>
-          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.testProvider('${esc(p.id)}')">⚡ 测试连通</button>
+          <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.testProvider('${esc(p.id)}')">⚡ 测一下通不通</button>
         </div>
         <div style="display:flex;flex-direction:column;gap:7px;">
-          <input class="inp llm-url" placeholder="Base URL" value="${esc(p.base_url)}" style="height:34px;font-size:12.5px;" />
-          <input class="inp llm-key" type="password" autocomplete="new-password" placeholder="${p.has_key ? '已保存 ' + esc(p.api_key_masked) + '（留空保持不变）' : '填入 API Key'}" style="height:34px;font-size:12.5px;" />
+          <input class="inp llm-url" placeholder="接口网址" value="${esc(p.base_url)}" style="height:34px;font-size:12.5px;" />
+          <input class="inp llm-key" type="password" autocomplete="new-password" placeholder="${p.has_key ? '已保存密钥 ' + esc(p.api_key_masked) + '（留空不变）' : '填入你的 API Key'}" style="height:34px;font-size:12.5px;" />
           <div style="display:flex;gap:6px;">
-            <input class="inp llm-pm" placeholder="主力模型" value="${esc(p.primary_model)}" style="height:34px;font-size:12.5px;" />
+            <input class="inp llm-pm" placeholder="常用模型" value="${esc(p.primary_model)}" style="height:34px;font-size:12.5px;" />
             <input class="inp llm-fm" placeholder="轻量模型" value="${esc(p.fast_model)}" style="height:34px;font-size:12.5px;" />
           </div>
           <div class="muted" style="font-size:11.5px;">${esc(p.doc_hint)}</div>
@@ -1093,7 +1297,7 @@
       },
     });
     if (res.ok) {
-      toast('国内大模型配置已安全保存');
+      toast('AI 大脑密钥已安全保存');
       await loadAllMeta();
     } else {
       toast(res.error || '保存失败');
@@ -1103,7 +1307,7 @@
   async function testProvider(pid) {
     const card = document.querySelector(`#llmProvidersGrid [data-pid="${pid}"]`);
     const out = card.querySelector('.llm-test-res');
-    out.textContent = '正在发送探针请求测试连通性...';
+    out.textContent = '正在测试能不能正常连上...';
     out.style.color = 'var(--text-2)';
     const res = await api('/api/llm/test', {
       method: 'POST',
@@ -1115,10 +1319,10 @@
       },
     });
     if (res.ok) {
-      out.textContent = `✓ 连通成功 (${res.latency_ms}ms) · 模型 ${res.model} · 返回: ${res.reply}`;
+      out.textContent = `✓ 连上了 (${res.latency_ms}ms) · 回复正常`;
       out.style.color = 'var(--green)';
     } else {
-      out.textContent = `✕ 连通失败: ${res.error}`;
+      out.textContent = `✕ 连不上: ${res.error}`;
       out.style.color = 'var(--red)';
     }
   }
@@ -1140,7 +1344,7 @@
       },
     });
     if (res.ok) {
-      toast('系统设置已保存');
+      toast('设置已保存');
       await loadAllMeta();
       document.getElementById('heroDisplayName').textContent = document.getElementById('setDisplayName').value.trim();
     }
@@ -1178,9 +1382,9 @@
       return;
     }
     const parts = [];
-    if (needPwd) parts.push('修改初始密码 admin123');
-    if (needLlm) parts.push('填入 DeepSeek / 豆包等国内大模型 API Key');
-    txt.textContent = `待办提醒：建议完成 ${parts.join('、')}，解锁完整体验。`;
+    if (needPwd) parts.push('改一下默认密码 admin123');
+    if (needLlm) parts.push('填入 DeepSeek 或豆包 API Key');
+    txt.textContent = `友情提醒：建议完成「${parts.join('」和「')}」，马上就能正常聊天干活。`;
     bar.classList.remove('hidden');
   }
 
@@ -1198,10 +1402,10 @@
     document.getElementById('obBarFill').style.width = `${(prog.done_count / 4) * 100}%`;
 
     const items = [
-      { done: prog.step_profile, label: '1. 命名工作室 & 改密', step: 1 },
-      { done: prog.step_llm, label: '2. 接通国内大模型 Key', step: 2 },
-      { done: prog.step_hire, label: '3. 人才市场招入员工', step: 3 },
-      { done: prog.step_chat, label: '4. 发出第一条工作指令', step: 4 },
+      { done: prog.step_profile, label: '1. 起工作室名 & 改密', step: 1 },
+      { done: prog.step_llm, label: '2. 连上 AI 大脑密钥', step: 2 },
+      { done: prog.step_hire, label: '3. 选首批数字员工', step: 3 },
+      { done: prog.step_chat, label: '4. 挑常用插件 & 开聊', step: 4 },
     ];
     document.getElementById('obStepPills').innerHTML = items.map((it) => `
       <button type="button" class="ob-pill ${it.done ? 'is-done' : ''}" onclick="AOC.openOnboardingWizard(${it.step})">
@@ -1225,8 +1429,9 @@
   function openOnboardingWizard(step = 1) {
     state.wizardStep = Math.max(1, Math.min(4, Number(step) || 1));
     if (state.wizardStep === 3 && state.wizardSelectedTemplates.size === 0) {
-      state.market.filter((t) => !t.boot_core && !t.onboarded).slice(0, 3).forEach((t) => {
-        state.wizardSelectedTemplates.add(t.template_key);
+      ['mkt_ahong', 'mkt_abao', 'mkt_ake'].forEach((k) => {
+        const found = state.market.find((t) => t.template_key === k && !t.onboarded);
+        if (found) state.wizardSelectedTemplates.add(k);
       });
     }
     renderWizardStep();
@@ -1236,17 +1441,17 @@
     const s = state.wizardStep;
     const stepLabels = [
       { n: 1, t: '工作室与改密' },
-      { n: 2, t: '国内大模型' },
-      { n: 3, t: '人才市场招人' },
-      { n: 4, t: '四端玩法指南' },
+      { n: 2, t: '连 AI 大脑' },
+      { n: 3, t: '按区选员工' },
+      { n: 4, t: '挑插件与玩法' },
     ];
     const headerHtml = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
         <div>
           <h3 style="margin:0;font-size:18px;">🧭 数字员工办公室 · 新手开箱向导</h3>
-          <div class="muted" style="font-size:12px;margin-top:2px;">只需 2 分钟完成基础配置，随时可从左侧栏重新打开</div>
+          <div class="muted" style="font-size:12px;margin-top:2px;">不用懂技术，跟着点 4 步就能直接用语音/文字指挥员工干活</div>
         </div>
-        <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.deferOnboarding()">暂缓</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.deferOnboarding()">先逛逛</button>
       </div>
       <div class="wiz-steps">
         ${stepLabels.map((x) => `
@@ -1270,11 +1475,11 @@
             <input id="wizStudioName" class="inp" value="${esc(sname)}" placeholder="例如：XX 创新工坊" />
           </div>
           <div>
-            <label class="muted" style="font-size:12px;">你的主理人称呼（员工和驾驶舱都会显示这个名字）</label>
-            <input id="wizDisplayName" class="inp" value="${esc(dname)}" placeholder="例如：李工 / 店长" />
+            <label class="muted" style="font-size:12px;">怎么称呼你（员工聊天时会这样叫你）</label>
+            <input id="wizDisplayName" class="inp" value="${esc(dname)}" placeholder="例如：李哥 / 店长" />
           </div>
           <div style="padding:12px;border-radius:12px;background:var(--bg);border:1px solid var(--hairline);">
-            <div style="font-weight:600;font-size:13px;margin-bottom:6px;">🔒 修改默认密码（${mustPwd ? '当前仍为 admin123，强烈建议修改' : '已修改过密码，留空则保持不变'}）</div>
+            <div style="font-weight:600;font-size:13px;margin-bottom:6px;">🔒 修改默认密码（${mustPwd ? '当前是默认密码 admin123，建议改一下' : '已改过密码，留空保持不变'}）</div>
             <div class="cards-grid-2">
               <input id="wizOldPwd" type="password" class="inp" value="${mustPwd ? 'admin123' : ''}" placeholder="当前密码" />
               <input id="wizNewPwd" type="password" class="inp" placeholder="输入新密码（≥6位，留空跳过）" />
@@ -1293,94 +1498,110 @@
       bodyHtml = `
         <div style="display:flex;flex-direction:column;gap:12px;">
           <div>
-            <label class="muted" style="font-size:12px;">选择常用国内大模型平台（也可在后台同时配多平台主/轻双模型）</label>
+            <label class="muted" style="font-size:12px;">选你充值的国内大模型（推荐 DeepSeek 或 火山方舟豆包，充 10 块钱能用很久）</label>
             <select id="wizLlmProvider" class="inp" onchange="AOC.onWizProviderChange(this.value)">
-              ${provs.map((p) => `<option value="${esc(p.id)}" ${p.id === curPid ? 'selected' : ''}>${esc(p.name)} ${p.configured ? '（已配置）' : ''}</option>`).join('')}
+              ${provs.map((p) => `<option value="${esc(p.id)}" ${p.id === curPid ? 'selected' : ''}>${esc(p.name)} ${p.configured ? '（已连好）' : ''}</option>`).join('')}
             </select>
           </div>
           <div class="cards-grid-2">
             <div>
-              <label class="muted" style="font-size:12px;">接口地址 Base URL</label>
+              <label class="muted" style="font-size:12px;">平台接口网址（一般不用改）</label>
               <input id="wizLlmUrl" class="inp" value="${esc(curP.base_url || '')}" />
             </div>
             <div>
-              <label class="muted" style="font-size:12px;">推荐主力模型</label>
+              <label class="muted" style="font-size:12px;">选用模型</label>
               <input id="wizLlmModel" class="inp" value="${esc(curP.primary_model || '')}" />
             </div>
           </div>
           <div>
-            <label class="muted" style="font-size:12px;">填入 API Key（仅存在本机，不会上传第三方）</label>
+            <label class="muted" style="font-size:12px;">粘贴你的 API Key 密钥（只存你自己的电脑或服务器）</label>
             <div style="display:flex;gap:8px;">
-              <input id="wizLlmKey" type="password" class="inp" placeholder="${curP.has_key ? '已保存 ' + esc(curP.api_key_masked) + '（留空保持不变）' : '粘贴你的 sk-... API Key'}" />
-              <button type="button" class="btn btn-tonal" onclick="AOC.testWizardLlm()">⚡ 测试连通</button>
+              <input id="wizLlmKey" type="password" class="inp" placeholder="${curP.has_key ? '已保存 ' + esc(curP.api_key_masked) + '（留空不变）' : '粘贴 sk-... 密钥'}" />
+              <button type="button" class="btn btn-tonal" onclick="AOC.testWizardLlm()">⚡ 测一下通不通</button>
             </div>
             <div id="wizLlmHint" class="muted" style="font-size:12px;margin-top:6px;">${esc(curP.doc_hint || '')}</div>
           </div>
           <div style="display:flex;justify-content:space-between;gap:8px;margin-top:6px;">
             <button type="button" class="btn btn-ghost" onclick="AOC.openOnboardingWizard(1)">← 上一步</button>
             <div style="display:flex;gap:8px;">
-              <button type="button" class="btn btn-tonal" onclick="AOC.openOnboardingWizard(3)">暂不填 Key，先逛下 →</button>
-              <button type="button" class="btn btn-primary" onclick="AOC.saveWizardStep2()">保存模型并下一步 →</button>
+              <button type="button" class="btn btn-tonal" onclick="AOC.openOnboardingWizard(3)">待会再填，先选员工 →</button>
+              <button type="button" class="btn btn-primary" onclick="AOC.saveWizardStep2()">保存密钥并下一步 →</button>
             </div>
           </div>
         </div>
       `;
     } else if (s === 3) {
       const mkt = state.market.filter((t) => !t.boot_core);
+      const zoneNames = Array.from(new Set(mkt.map((t) => t.category)));
       bodyHtml = `
-        <div style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;flex-direction:column;gap:10px;">
           <div style="padding:10px 12px;border-radius:10px;background:var(--bg);font-size:12.5px;">
-            出厂已自带 <strong>📋 阿秘（运营秘书）+ 🧭 阿招（人力总监）+ 🛠️ 阿台（架构师）</strong>。下面可按需勾选第一批专职数字员工一键落座（以后随时在「人才市场」增减）：
+            出厂已默认配齐 <strong>📋 阿秘（运营秘书）+ 🧭 阿招（人事）+ 🛠️ 阿台（系统）+ 🎨 阿设（界面设计）</strong> 四人核心班底。下面按功能区勾选需要一起干活的同事：
           </div>
-          <div class="wiz-role-grid">
-            ${mkt.map((t) => {
-              const checked = t.onboarded || state.wizardSelectedTemplates.has(t.template_key);
-              return `
-                <label class="wiz-role-pick ${checked ? 'is-selected' : ''}" onclick="AOC.toggleWizRole('${esc(t.template_key)}', ${!!t.onboarded}, this)">
-                  <input type="checkbox" ${checked ? 'checked' : ''} ${t.onboarded ? 'disabled' : ''} style="margin-top:3px;" />
-                  <div style="min-width:0;">
-                    <div style="font-weight:700;font-size:13px;">${esc(t.badge_icon)} ${esc(t.alias)} · ${esc(t.title)} ${t.onboarded ? '<span class="badge-soft badge-green">已上岗</span>' : ''}</div>
-                    <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(t.tagline)}</div>
-                  </div>
-                </label>
-              `;
-            }).join('')}
+          <div style="max-height:310px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding-right:4px;">
+            ${zoneNames.map((zn) => `
+              <div>
+                <div style="font-weight:700;font-size:12.5px;margin-bottom:6px;color:var(--text-2);">${esc(zn)}</div>
+                <div class="wiz-role-grid">
+                  ${mkt.filter((t) => t.category === zn).map((t) => {
+                    const checked = t.onboarded || state.wizardSelectedTemplates.has(t.template_key);
+                    return `
+                      <label class="wiz-role-pick ${checked ? 'is-selected' : ''}" onclick="AOC.toggleWizRole('${esc(t.template_key)}', ${!!t.onboarded}, this)">
+                        <input type="checkbox" ${checked ? 'checked' : ''} ${t.onboarded ? 'disabled' : ''} style="margin-top:3px;" />
+                        <div style="min-width:0;">
+                          <div style="font-weight:700;font-size:13px;">${esc(t.badge_icon)} ${esc(t.alias)} · ${esc(t.title)} ${t.onboarded ? '<span class="badge-soft badge-green">已上岗</span>' : ''}</div>
+                          <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(t.tagline)}</div>
+                        </div>
+                      </label>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            `).join('')}
           </div>
-          <div style="display:flex;justify-content:space-between;gap:8px;margin-top:6px;">
+          <div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;">
             <button type="button" class="btn btn-ghost" onclick="AOC.openOnboardingWizard(2)">← 上一步</button>
             <div style="display:flex;gap:8px;">
-              <button type="button" class="btn btn-tonal" onclick="AOC.openOnboardingWizard(4)">跳过，先只用底座 3 人 →</button>
+              <button type="button" class="btn btn-tonal" onclick="AOC.openOnboardingWizard(4)">跳过，先用 4 人班底 →</button>
               <button type="button" class="btn btn-primary" onclick="AOC.saveWizardStep3()">⚡ 一键入职并下一步 →</button>
             </div>
           </div>
         </div>
       `;
     } else {
+      const recPlugins = state.plugins.filter((p) => p.id !== 'schedule_todos');
       bodyHtml = `
-        <div style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <div style="font-size:12.5px;font-weight:600;">按需要勾选要顺便打开的小工具（默认已开「📅 日程与待办」）：</div>
+          <div class="wiz-role-grid" style="max-height:190px;overflow-y:auto;">
+            ${recPlugins.map((p) => {
+              const checked = p.enabled || state.wizardSelectedPlugins.has(p.id);
+              return `
+                <label class="wiz-role-pick ${checked ? 'is-selected' : ''}" onclick="AOC.toggleWizPlugin('${esc(p.id)}', this)">
+                  <input type="checkbox" ${checked ? 'checked' : ''} style="margin-top:3px;" />
+                  <div style="min-width:0;">
+                    <div style="font-weight:700;font-size:13px;">${esc(p.icon)} ${esc(p.name)}</div>
+                    <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(p.description.slice(0, 36))}...</div>
+                  </div>
+                </label>
+              `;
+            }).join('')}
+          </div>
           <div class="wiz-guide-grid">
-            <div style="padding:12px;border-radius:12px;background:var(--bg);border:1px solid var(--border);">
-              <strong style="font-size:13.5px;">1. 三种派活 &amp; 多员工接力</strong>
-              <p class="muted" style="font-size:12px;margin:6px 0 0;">首页直接找「阿秘」或点「智能分诊」；进「消息」可 1v1 独立私聊，或在群里输入 <code>@阿模 @阿闲 帮我评估...</code> 让两位员工顺序接力！</p>
+            <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);">
+              <strong style="font-size:13px;">💬 用嘴巴/打字一句话办事</strong>
+              <p class="muted" style="font-size:12px;margin:4px 0 0;">用电脑或手机语音转文字往输入框一发就行：说“明天3点开会”记日程，说“花了98元”自动记账，说“记住以后…”员工就长记性。</p>
             </div>
-            <div style="padding:12px;border-radius:12px;background:var(--bg);border:1px solid var(--border);">
-              <strong style="font-size:13.5px;">2. 说话就能长 Gherkin 记忆</strong>
-              <p class="muted" style="font-size:12px;margin:6px 0 0;">对话里说「记住：…」或工单点「打回返工」，自动沉淀为员工的原始经历，在记忆页一键蒸馏为可检索的 Gherkin 原则与做法。</p>
-            </div>
-            <div style="padding:12px;border-radius:12px;background:var(--bg);border:1px solid var(--border);">
-              <strong style="font-size:13.5px;">3. 电脑 + 手机四端协同</strong>
-              <p class="muted" style="font-size:12px;margin:6px 0 0;">电脑用主台 <code>/</code> 与像素大屏 <code>/tv</code>；手机浏览器收藏 <code>/im</code>（微信式消息与招新）和 <code>/office</code>（口袋沙盘）。</p>
-            </div>
-            <div style="padding:12px;border-radius:12px;background:var(--bg);border:1px solid var(--border);">
-              <strong style="font-size:13.5px;">4. 零侵入扩展自己业务模块</strong>
-              <p class="muted" style="font-size:12px;margin:6px 0 0;">看仓库里的 <code>PLUGIN_DEV_GUIDE.md</code>，复制 <code>modules/quick_notes/</code> 就能长出自己的订单、SKU 或客户看板，不改核心代码。</p>
+            <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--hairline);">
+              <strong style="font-size:13px;">📱 电脑 + 手机四端互通</strong>
+              <p class="muted" style="font-size:12px;margin:4px 0 0;">手机访问 <code>/im</code> 像微信一样和员工聊天派活；副屏开 <code>/tv</code> 看赛博办公室大屏。</p>
             </div>
           </div>
-          <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px;">
+          <div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;">
             <button type="button" class="btn btn-ghost" onclick="AOC.openOnboardingWizard(3)">← 上一步</button>
             <div style="display:flex;gap:8px;">
-              <button type="button" class="btn btn-tonal" onclick="AOC.finishOnboarding('office')">🏢 完成并看办公室</button>
-              <button type="button" class="btn btn-primary" onclick="AOC.finishOnboarding('chatroom')">💬 完成并开始对话</button>
+              <button type="button" class="btn btn-tonal" onclick="AOC.finishOnboarding('office')">🏢 开启并看办公室</button>
+              <button type="button" class="btn btn-primary" onclick="AOC.finishOnboarding('home')">✦ 开启并回到首页</button>
             </div>
           </div>
         </div>
@@ -1413,7 +1634,7 @@
     if (!p) return;
     document.getElementById('wizLlmUrl').value = p.base_url || '';
     document.getElementById('wizLlmModel').value = p.primary_model || '';
-    document.getElementById('wizLlmKey').placeholder = p.has_key ? `已保存 ${p.api_key_masked}（留空保持不变）` : '粘贴你的 sk-... API Key';
+    document.getElementById('wizLlmKey').placeholder = p.has_key ? `已保存 ${p.api_key_masked}（留空不变）` : '粘贴 sk-... 密钥';
     document.getElementById('wizLlmHint').textContent = p.doc_hint || '';
   }
 
@@ -1423,14 +1644,14 @@
     const key = document.getElementById('wizLlmKey').value.trim();
     const model = document.getElementById('wizLlmModel').value.trim();
     const hint = document.getElementById('wizLlmHint');
-    hint.textContent = '正在测试模型连通性...';
+    hint.textContent = '正在测试能不能正常连上...';
     hint.style.color = 'var(--text-2)';
     const res = await api('/api/llm/test', { method: 'POST', body: { provider: pid, base_url: url, api_key: key, model } });
     if (res.ok) {
-      hint.textContent = `✓ 连通成功 (${res.latency_ms}ms) · 模型 ${res.model}`;
+      hint.textContent = `✓ 连上了 (${res.latency_ms}ms) · 对话正常`;
       hint.style.color = 'var(--green)';
     } else {
-      hint.textContent = `✕ 连通失败: ${res.error}`;
+      hint.textContent = `✕ 连不上: ${res.error}`;
       hint.style.color = 'var(--red)';
     }
   }
@@ -1450,7 +1671,7 @@
       },
     });
     if (res.ok) {
-      toast('模型配置已保存');
+      toast('AI 密钥已保存');
       await loadAllMeta();
       openOnboardingWizard(3);
     }
@@ -1467,12 +1688,22 @@
     }, 0);
   }
 
+  function toggleWizPlugin(pid, labelEl) {
+    setTimeout(() => {
+      const cb = labelEl.querySelector('input[type="checkbox"]');
+      if (!cb) return;
+      if (cb.checked) state.wizardSelectedPlugins.add(pid);
+      else state.wizardSelectedPlugins.delete(pid);
+      labelEl.classList.toggle('is-selected', cb.checked);
+    }, 0);
+  }
+
   async function saveWizardStep3() {
     const keys = Array.from(state.wizardSelectedTemplates);
     if (keys.length) {
       const res = await api('/api/market/onboard-batch', { method: 'POST', body: { template_keys: keys } });
       if (res.ok && res.count) {
-        toast(`已成功招入 ${res.count} 位数字员工落座办公室！`);
+        toast(`已请 ${res.count} 位数字员工入职落座！`);
       }
     }
     await loadAllMeta();
@@ -1480,6 +1711,9 @@
   }
 
   async function finishOnboarding(targetTab) {
+    for (const pid of state.wizardSelectedPlugins) {
+      await api('/api/plugins/toggle', { method: 'POST', body: { plugin_id: pid, enabled: true } });
+    }
     await api('/api/settings', { method: 'POST', body: { onboarding_completed: '1' } });
     if (state.settings) state.settings.onboarding_completed = '1';
     closeModal();
@@ -1491,7 +1725,7 @@
     switchTab,
     quickHomeAsk,
     insertMention,
-    captureMsgEncounter,
+    saveMsgRule,
     actTicket,
     reworkTicket,
     openNewGroupModal,
@@ -1499,16 +1733,22 @@
     openBadgeById,
     openDmWith,
     openDmWithAlias,
-    jumpToEmpMemory,
+    openFirstEmpMemory,
+    openEmpMemoryModal,
+    deleteMemoryModal,
+    decideApprovalModal,
     setMarketCat,
     onboardMarket,
+    onboardMarketByAlias,
+    onboardBatchZone,
     previewMarketTemplate,
+    fillChatRecruit,
+    confirmChatRecruit,
     exportTemplate,
     openImportTemplateModal,
     submitImportTemplate,
     archiveEmp,
-    deleteMemory,
-    decideApproval,
+    togglePlugin,
     toggleKeyDrawer,
     testProvider,
     openOnboardingWizard,
@@ -1519,6 +1759,7 @@
     testWizardLlm,
     saveWizardStep2,
     toggleWizRole,
+    toggleWizPlugin,
     saveWizardStep3,
     finishOnboarding,
     closeModal,

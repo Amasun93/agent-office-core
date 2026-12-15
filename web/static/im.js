@@ -139,7 +139,7 @@
       <div class="bento-card" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
         <div style="min-width:0;">
           <div style="font-weight:700;font-size:14.5px;">${esc(e.badge_icon)} ${esc(e.alias)}（${esc(e.real_name)}）</div>
-          <div class="muted" style="font-size:12px;">${esc(e.title)} · 记忆 ${e.memory_count} 条</div>
+          <div class="muted" style="font-size:12px;">${esc(e.title)} · 工作经验 ${e.memory_count} 条</div>
         </div>
         <button type="button" class="btn btn-sm btn-primary" onclick="IM_APP.openDm('${esc(e.id)}')">发消息</button>
       </div>
@@ -224,10 +224,12 @@
     sc.innerHTML = (res.messages || []).map((m) => {
       const cls = m.sender_type === 'human' ? 'is-human' : (m.sender_type === 'system' ? 'is-system' : 'is-agent');
       if (cls === 'is-system') return `<div class="im-bubble-row is-system">${esc(m.content)}</div>`;
+      const receipts = (m.meta && m.meta.action_receipts) || [];
       return `
         <div class="im-bubble-row ${cls}">
           <div class="muted" style="font-size:11px;margin-bottom:2px;">${esc(m.sender_badge || '')} ${esc(m.sender_name)}</div>
           <div class="im-bubble">${esc(m.content)}</div>
+          ${receipts.length ? `<div style="margin-top:4px;font-size:11.5px;color:var(--primary);">${receipts.map((r) => `✓ ${esc(r.title)}`).join(' · ')}</div>` : ''}
         </div>
       `;
     }).join('');
@@ -264,7 +266,7 @@
           <div style="padding:10px 12px;border-radius:12px;background:var(--bg);display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
               <div style="font-weight:700;font-size:13.5px;">${esc(t.badge_icon)} ${esc(t.alias)} · ${esc(t.title)}</div>
-              <div class="muted" style="font-size:11.5px;">${esc(t.category)} · ${t.memory_seed_count} 条预设记忆</div>
+              <div class="muted" style="font-size:11.5px;">${esc(t.category)} · ${t.memory_seed_count} 条工作经验</div>
             </div>
             ${t.onboarded
               ? '<span class="badge-soft badge-green">已上岗</span>'
@@ -307,7 +309,7 @@
       if (r.ok) { toast('已更新工单'); refreshTickets(); }
     },
     reworkTicket(id) {
-      const n = prompt('打回原因（自动写入员工 Gherkin 经历）：');
+      const n = prompt('说说哪里不对（会自动记住这条教训）：');
       if (n !== null) this.actTicket(id, 'rework', n || '需调整');
     },
   };

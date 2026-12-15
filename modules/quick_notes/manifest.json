@@ -1,8 +1,0 @@
-{
-  "id": "quick_notes",
-  "name": "待办与灵感板",
-  "icon": "📌",
-  "version": "1.0.0",
-  "description": "标准业务插件示例：记录单兵日常待办、改装点子与重要提醒，阿秘可直读直写。",
-  "enabled": true
-}

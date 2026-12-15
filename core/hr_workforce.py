@@ -20,6 +20,14 @@ ZONE_SEAT_CAPACITIES = {
     "strategy": 8,  # Row 1: 4 AI seats + Row 2: Owner + 3 AI seats (total 8 AI seats beside Owner)
 }
 
+FUNCTIONAL_ZONES: dict[str, dict[str, Any]] = {
+    "核心班底": {"order": 0, "icon": "🏛️", "desc": "出厂自带 · 统筹派活、团队扩编、系统保障与极简界面把关"},
+    "软件开发与硬件造物": {"order": 1, "icon": "🛠️", "desc": "写鸿蒙应用、画 3D 打印件、调传感器与嵌入式电路"},
+    "自媒体内容获客": {"order": 2, "icon": "📣", "desc": "小红书图文/短视频选题、爆款封面、剪辑节奏与长文输出"},
+    "卖货成交与算账": {"order": 3, "icon": "💰", "desc": "闲鱼询单转化、防到手刀售后、BOM 成本与利润核算"},
+    "公文汇报与教研": {"order": 4, "icon": "📑", "desc": "大型国企周报/汇报材料、科创课程教案与参赛论文答辩"},
+}
+
 EXTRA_AVATAR_GENES = [
     {"hairStyle": "side_part_neat", "hair": "#1E293B", "outfit": "blazer_open", "shirt": "#2563EB", "accent": "#F8FAFC", "accessory": "rect_glasses", "prop": "clip"},
     {"hairStyle": "low_bun", "hair": "#263238", "outfit": "cardigan", "shirt": "#059669", "accent": "#ECFDF5", "accessory": "wire_glasses", "prop": "board"},
@@ -109,16 +117,23 @@ def allocate_seat_slot(conn: sqlite3.Connection, preferred_zone: str) -> tuple[s
 
 
 def bootstrap_core_employees(conn: sqlite3.Connection) -> None:
-    """Seed the factory 3 core roles (阿秘, 阿招, 阿台) if workforce is empty."""
+    """Seed missing factory boot-core roles (阿秘, 阿招, 阿台, 阿设) idempotently."""
     init_hr_schema(conn)
     cogmem_gherkin.init_cogmem_schema(conn)
-    cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM digital_employees").fetchone()
-    if cnt_row and int(cnt_row["cnt"]) > 0:
-        return
+    existing_rows = conn.execute("SELECT alias, template_key FROM digital_employees").fetchall()
+    existing_aliases = {str(r["alias"]) for r in existing_rows}
+    existing_keys = {str(r["template_key"]) for r in existing_rows if r["template_key"]}
+    is_fresh_boot = len(existing_rows) == 0
+
     catalog = load_market_catalog()
     for tpl in catalog:
-        if tpl.get("boot_core"):
-            _install_employee_from_template(conn, tpl, post_welcome=False)
+        if not tpl.get("boot_core"):
+            continue
+        tkey = str(tpl.get("template_key") or "")
+        alias = str(tpl.get("alias") or "")
+        if alias in existing_aliases or (tkey and tkey in existing_keys):
+            continue
+        _install_employee_from_template(conn, tpl, post_welcome=not is_fresh_boot)
     conn.commit()
 
 
@@ -299,10 +314,26 @@ def list_market_templates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     for tpl in catalog:
         tkey = str(tpl.get("template_key") or "")
         alias = str(tpl.get("alias") or "")
+        cat = str(tpl.get("category") or "其他协作")
+        zinfo = FUNCTIONAL_ZONES.get(cat, {"order": 9, "icon": "✨", "desc": "按业务需求随时一键扩编"})
         item = dict(tpl)
         item["onboarded"] = (tkey in active_keys) or (alias in active_aliases)
-        item["memory_seed_count"] = len(tpl.get("memories") or [])
+        mems = tpl.get("memories") or []
+        item["memory_seed_count"] = len(mems)
+        item["zone_order"] = zinfo["order"]
+        item["zone_icon"] = zinfo["icon"]
+        item["zone_desc"] = zinfo["desc"]
+        item["plain_memories"] = [
+            {
+                "title": str(m.get("title") or "工作规范"),
+                "tier_label": cogmem_gherkin.TIER_LABELS.get(str(m.get("tier") or "procedure"), "办事方法"),
+                **cogmem_gherkin.gherkin_to_plain_card(str(m.get("gherkin") or m.get("content") or ""), str(m.get("title") or "")),
+            }
+            for m in mems
+            if isinstance(m, dict)
+        ]
         out.append(item)
+    out.sort(key=lambda x: (int(x.get("zone_order", 9)), 0 if x.get("boot_core") else 1))
     return out
 
 
@@ -313,6 +344,94 @@ def onboard_from_market(conn: sqlite3.Connection, template_key: str, actor_usern
     if not tpl:
         return {"ok": False, "error": f"人才市场中未找到模板: {template_key}"}
     return _install_employee_from_template(conn, tpl, post_welcome=True, actor_username=actor_username)
+
+
+def _pick_unique_alias(prompt_text: str, existing_aliases: set[str]) -> tuple[str, str, str, str, str, str]:
+    """Deterministically infer alias, real_name, title, dept, zone, icon from a single Chinese prompt."""
+    t = str(prompt_text or "")
+    presets = [
+        (("客服", "售后", "退换", "快递", "物流", "发货", "回复买家"), "阿客", "林客", "售后与客服专员", "卖货成交与算账部", "growth", "💬"),
+        (("法务", "合同", "协议", "专利", "商标", "版权", "条款"), "阿法", "周法", "合同与知识产权顾问", "综合事务部", "strategy", "⚖️"),
+        (("英文", "翻译", "外贸", "出海", "amazon", "跨境", "英语"), "阿译", "沈译", "跨境与英文沟通专员", "内容与增长部", "growth", "🌐"),
+        (("采购", "供应链", "工厂", "打样", "供应商", "询价"), "阿采", "陈采", "供应链与采购专员", "造物与研发部", "maker", "📦"),
+        (("数据", "表格", "excel", "复盘", "分析", "统计"), "阿数", "吴数", "经营数据分析师", "策略经营部", "strategy", "📈"),
+        (("测试", "质检", "qa", "bug", "排查"), "阿测", "赵测", "质量测试与验收专员", "造物与研发部", "maker", "🧪"),
+        (("视频", "直播", "带货", "口播"), "阿播", "顾播", "直播与口播助教", "内容与增长部", "growth", "🎥"),
+    ]
+    chosen = ("阿助", "许助", "定制业务专员", "业务扩展部", "strategy", "✨")
+    for kws, al, rn, ttl, dept, zn, ico in presets:
+        if any(k in t.lower() for k in kws):
+            chosen = (al, rn, ttl, dept, zn, ico)
+            break
+
+    alias, real_name, title, dept, zone, icon = chosen
+    # Check if user explicitly named an alias like "叫阿X"
+    import re as _re
+    m = _re.search(r"(?:叫|花名|名为|称呼为?)?\s*(阿[\u4e00-\u9fff])", t)
+    if m:
+        alias = m.group(1)
+        real_name = "林" + alias[1]
+
+    if alias in existing_aliases:
+        for ch in "助专帮星翼帆航睿远":
+            cand = "阿" + ch
+            if cand not in existing_aliases:
+                alias = cand
+                real_name = real_name[0] + ch
+                break
+    return alias, real_name, title, dept, zone, icon
+
+
+def chat_generate_employee_draft(prompt_text: str, existing_aliases: set[str] | None = None) -> dict[str, Any]:
+    """Convert one natural-language sentence into a structured employee draft (LLM if configured + offline fallback)."""
+    p = str(prompt_text or "").strip()
+    existing = existing_aliases or set()
+    alias, real_name, title, dept, zone, icon = _pick_unique_alias(p, existing)
+    clean_desc = p[:120] if p else "协助主理人处理日常专项事务并按要求输出清晰结果。"
+    draft = {
+        "alias": alias,
+        "real_name": real_name,
+        "title": title,
+        "department": dept,
+        "seat_zone": zone,
+        "badge_icon": icon,
+        "goal": clean_desc,
+        "deliverables": f"按主理人一句话要求输出的「{title}」结果与可执行清单",
+        "red_lines": "涉及对外正式承诺、发消息、花钱报价或删除重要数据前必须先让主理人确认。",
+        "route_keywords": [alias, title[:4], p[:6].strip("，。！？ ")],
+        "soul_anchor": f"先听清主理人的核心需求再动手，围绕「{clean_desc[:40]}」用大白话直接给能用结果。",
+    }
+
+    if p and llm_gateway.is_llm_ready(slot="primary"):
+        sys_msg = (
+            "你是阿招（人事主管）。主理人只会用一句大白话描述想招的数字员工，请你补全岗位档案并返回纯 JSON（不要多余解释）：\n"
+            f"已有花名避重：{sorted(list(existing))}\n"
+            'JSON格式：{"alias":"阿X(两个字不重名)","real_name":"两字姓名","title":"岗位名称(10字内)","department":"所属部门",'
+            '"seat_zone":"strategy|maker|growth三选一","badge_icon":"1个emoji","goal":"清晰工作职责(60字内)",'
+            '"deliverables":"主要产出的东西","red_lines":"必须由主理人拍板的一句红线","route_keywords":["关键词1","关键词2","关键词3","关键词4"],'
+            '"soul_anchor":"一句话做事风格"}'
+        )
+        res = llm_gateway.chat_completion(
+            [{"role": "system", "content": sys_msg}, {"role": "user", "content": p}],
+            slot="primary",
+            temperature=0.35,
+            max_tokens=700,
+            timeout=25,
+        )
+        if res.get("ok"):
+            parsed = cogmem_gherkin._extract_json_obj(str(res.get("content") or ""))
+            if isinstance(parsed, dict) and parsed.get("alias") and parsed.get("title"):
+                cand_alias = str(parsed["alias"]).strip()[:8]
+                if cand_alias not in existing:
+                    draft["alias"] = cand_alias
+                for k in ("real_name", "title", "department", "badge_icon", "goal", "deliverables", "red_lines", "soul_anchor"):
+                    if parsed.get(k):
+                        draft[k] = str(parsed[k]).strip()
+                if parsed.get("seat_zone") in ZONE_SEAT_CAPACITIES:
+                    draft["seat_zone"] = parsed["seat_zone"]
+                if isinstance(parsed.get("route_keywords"), list):
+                    draft["route_keywords"] = [str(x).strip() for x in parsed["route_keywords"] if str(x).strip()][:8]
+    return draft
 
 
 def onboard_batch_from_market(
@@ -470,6 +589,94 @@ def recruit_custom_employee(
         "memories": seed_memories,
     }
     return _install_employee_from_template(conn, tpl, post_welcome=True, actor_username=actor_username)
+
+
+def _pick_unique_alias(prompt_text: str, existing_aliases: set[str]) -> tuple[str, str, str, str, str, str]:
+    """Deterministically infer alias, real_name, title, dept, zone, icon from a single Chinese prompt."""
+    t = str(prompt_text or "")
+    presets = [
+        (("客服", "售后", "退换", "快递", "物流", "发货", "回复买家"), "阿客", "林客", "售后与客服专员", "卖货成交与算账部", "growth", "💬"),
+        (("法务", "合同", "协议", "专利", "商标", "版权", "条款"), "阿法", "周法", "合同与知识产权顾问", "综合事务部", "strategy", "⚖️"),
+        (("英文", "翻译", "外贸", "出海", "amazon", "跨境", "英语"), "阿译", "沈译", "跨境与英文沟通专员", "内容与增长部", "growth", "🌐"),
+        (("采购", "供应链", "工厂", "打样", "供应商", "询价"), "阿采", "陈采", "供应链与采购专员", "造物与研发部", "maker", "📦"),
+        (("数据", "表格", "excel", "复盘", "分析", "统计"), "阿数", "吴数", "经营数据分析师", "策略经营部", "strategy", "📈"),
+        (("测试", "质检", "qa", "bug", "排查"), "阿测", "赵测", "质量测试与验收专员", "造物与研发部", "maker", "🧪"),
+        (("视频", "直播", "带货", "口播"), "阿播", "顾播", "直播与口播助教", "内容与增长部", "growth", "🎥"),
+    ]
+    chosen = ("阿助", "许助", "定制业务专员", "业务扩展部", "strategy", "✨")
+    for kws, al, rn, ttl, dept, zn, ico in presets:
+        if any(k in t.lower() for k in kws):
+            chosen = (al, rn, ttl, dept, zn, ico)
+            break
+
+    alias, real_name, title, dept, zone, icon = chosen
+    # Check if user explicitly named an alias like "叫阿X"
+    import re as _re
+    m = _re.search(r"(?:叫|花名|名为|称呼为?)?\s*(阿[\u4e00-\u9fff])", t)
+    if m:
+        alias = m.group(1)
+        real_name = "林" + alias[1]
+
+    if alias in existing_aliases:
+        for ch in "助专帮星翼帆航睿远":
+            cand = "阿" + ch
+            if cand not in existing_aliases:
+                alias = cand
+                real_name = real_name[0] + ch
+                break
+    return alias, real_name, title, dept, zone, icon
+
+
+def chat_generate_employee_draft(prompt_text: str, existing_aliases: set[str] | None = None) -> dict[str, Any]:
+    """Convert one natural-language sentence into a structured employee draft (LLM if configured + offline fallback)."""
+    p = str(prompt_text or "").strip()
+    existing = existing_aliases or set()
+    alias, real_name, title, dept, zone, icon = _pick_unique_alias(p, existing)
+    clean_desc = p[:120] if p else "协助主理人处理日常专项事务并按要求输出清晰结果。"
+    draft = {
+        "alias": alias,
+        "real_name": real_name,
+        "title": title,
+        "department": dept,
+        "seat_zone": zone,
+        "badge_icon": icon,
+        "goal": clean_desc,
+        "deliverables": f"按主理人一句话要求输出的「{title}」结果与可执行清单",
+        "red_lines": "涉及对外正式承诺、发消息、花钱报价或删除重要数据前必须先让主理人确认。",
+        "route_keywords": [alias, title[:4], p[:6].strip("，。！？ ")],
+        "soul_anchor": f"先听清主理人的核心需求再动手，围绕「{clean_desc[:40]}」用大白话直接给能用结果。",
+    }
+
+    if p and llm_gateway.is_llm_ready(slot="primary"):
+        sys_msg = (
+            "你是阿招（人事主管）。主理人只会用一句大白话描述想招的数字员工，请你补全岗位档案并返回纯 JSON（不要多余解释）：\n"
+            f"已有花名避重：{sorted(list(existing))}\n"
+            'JSON格式：{"alias":"阿X(两个字不重名)","real_name":"两字姓名","title":"岗位名称(10字内)","department":"所属部门",'
+            '"seat_zone":"strategy|maker|growth三选一","badge_icon":"1个emoji","goal":"清晰工作职责(60字内)",'
+            '"deliverables":"主要产出的东西","red_lines":"必须由主理人拍板的一句红线","route_keywords":["关键词1","关键词2","关键词3","关键词4"],'
+            '"soul_anchor":"一句话做事风格"}'
+        )
+        res = llm_gateway.chat_completion(
+            [{"role": "system", "content": sys_msg}, {"role": "user", "content": p}],
+            slot="primary",
+            temperature=0.35,
+            max_tokens=700,
+            timeout=25,
+        )
+        if res.get("ok"):
+            parsed = cogmem_gherkin._extract_json_obj(str(res.get("content") or ""))
+            if isinstance(parsed, dict) and parsed.get("alias") and parsed.get("title"):
+                cand_alias = str(parsed["alias"]).strip()[:8]
+                if cand_alias not in existing:
+                    draft["alias"] = cand_alias
+                for k in ("real_name", "title", "department", "badge_icon", "goal", "deliverables", "red_lines", "soul_anchor"):
+                    if parsed.get(k):
+                        draft[k] = str(parsed[k]).strip()
+                if parsed.get("seat_zone") in ZONE_SEAT_CAPACITIES:
+                    draft["seat_zone"] = parsed["seat_zone"]
+                if isinstance(parsed.get("route_keywords"), list):
+                    draft["route_keywords"] = [str(x).strip() for x in parsed["route_keywords"] if str(x).strip()][:8]
+    return draft
 
 
 def update_employee(conn: sqlite3.Connection, agent_id: str, payload: dict[str, Any]) -> dict[str, Any]:

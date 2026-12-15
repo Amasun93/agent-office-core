@@ -1,0 +1,12 @@
+{
+  "id": "ai_mailbox",
+  "name": "AI 邮箱助手",
+  "icon": "📧",
+  "category": "智能连接与硬件",
+  "sort_order": 70,
+  "version": "1.0.0",
+  "default_enabled": false,
+  "paired_agents": ["阿秘", "阿账"],
+  "quick_example": "帮我看看最新收到的邮件有没有账单或需要回复的",
+  "description": "自带新手3步授权码指引：一键连上 QQ/163/企业邮箱，自动读信总结要点，你说怎么回、确认后再安全发信。"
+}

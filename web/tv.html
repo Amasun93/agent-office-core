@@ -72,14 +72,14 @@
         <div class="tv-side-card">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <strong style="font-size:14px;">👥 实时工位状态</strong>
-            <span class="muted num" style="font-size:11.5px;" id="tvMemBadge">0 记忆</span>
+            <span class="muted num" style="font-size:11.5px;" id="tvMemBadge">0 条经验</span>
           </div>
           <div id="tvRosterScroll" class="tv-side-scroll"></div>
         </div>
         <div class="tv-side-card">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <strong style="font-size:14px;">☕ 茶水间实时对话</strong>
-            <span class="badge-soft">零污染隔离</span>
+            <span class="badge-soft">休息闲聊</span>
           </div>
           <div id="tvLoungeScroll" class="tv-side-scroll"></div>
         </div>
@@ -133,7 +133,7 @@
         if (!snap || !snap.ok) return;
         document.getElementById('tvStudioName').textContent = snap.studio_name || '我的数字工作室';
         document.getElementById('tvEmpBadge').textContent = `${(snap.employees || []).length} 人在岗`;
-        document.getElementById('tvMemBadge').textContent = `${(snap.stats && snap.stats.total_memories) || 0} 条 Gherkin 记忆`;
+        document.getElementById('tvMemBadge').textContent = `${(snap.stats && snap.stats.total_memories) || 0} 条工作经验`;
 
         if (!stage) {
           stage = new window.AOC_PIXEL_OFFICE.PixelOfficeStage(document.getElementById('tvCanvas'), { onSelect: showBadge });

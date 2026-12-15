@@ -70,6 +70,17 @@ def scan_cleanroom() -> None:
     assert not hits, f"Found forbidden terms in clean-room repo: {hits}"
     print("[PASS] Clean-room sanitization scan: 0 forbidden terms")
 
+    ui_jargon_terms = ("Gherkin", "Encounter", "FTS5", "蒸馏", "原型种子")
+    ui_hits = []
+    for rel in ("web/index.html", "web/static/app.js", "web/static/im.js", "web/tv.html", "web/im.html", "web/office.html"):
+        with open(os.path.join(ROOT, rel), "r", encoding="utf-8") as f:
+            txt = f.read().replace("captured_encounters", "").replace("captured_encounter", "")
+        for jt in ui_jargon_terms:
+            if jt.lower() in txt.lower():
+                ui_hits.append((rel, jt))
+    assert not ui_hits, f"UI still exposes technical jargon: {ui_hits}"
+    print("[PASS] UI beginner de-jargoning scan: 0 jargon terms in HTML/JS")
+
 
 def main() -> None:
     scan_cleanroom()
@@ -99,8 +110,8 @@ def main() -> None:
         else:
             raise RuntimeError("Server failed to become healthy")
 
-        assert h["active_employees"] == 3, f"Expected 3 boot employees, got {h}"
-        assert h["plugins_loaded"] >= 1, "Expected quick_notes plugin loaded"
+        assert h["active_employees"] == 4, f"Expected 4 boot employees (with 阿设), got {h}"
+        assert h["plugins_loaded"] == 9, f"Expected 9 built-in plugins loaded, got {h}"
         print(f"[PASS] /api/health OK: {h}")
 
         # Login over plain HTTP (no HTTPS)
@@ -140,20 +151,23 @@ def main() -> None:
         assert boot0["settings"].get("onboarding_completed") == "0"
         print("[PASS] Initial onboarding progress 0/4 OK")
 
-        # Check market templates count == 14 total (3 boot + 11 market)
+        # Check market templates count == 16 total (4 boot + 12 market across 5 zones, including 阿鸿)
         st, mkt = c.req("GET", "/api/market")
-        assert st == 200 and len(mkt["templates"]) == 14, f"Expected 14 templates, got {len(mkt['templates'])}"
+        assert st == 200 and len(mkt["templates"]) == 16, f"Expected 16 templates, got {len(mkt['templates'])}"
+        boot_only = [t for t in mkt["templates"] if t.get("boot_core")]
         market_only = [t for t in mkt["templates"] if not t.get("boot_core")]
-        assert len(market_only) == 11
-        print("[PASS] Talent market contains 3 boot_core + 11 market templates")
+        assert len(boot_only) == 4 and any(t["alias"] == "阿设" for t in boot_only)
+        assert len(market_only) == 12 and any(t["alias"] == "阿鸿" for t in market_only)
+        assert all(len(t.get("plain_memories") or []) >= 1 for t in mkt["templates"])
+        print("[PASS] Talent market contains 4 boot_core (with 阿设) + 12 market templates across 5 zones (with 阿鸿)")
 
-        # Batch onboard 3 roles + single onboard 2 roles: 阿报, 阿课, 阿论, 阿模, 阿闲
-        st, batch = c.req("POST", "/api/market/onboard-batch", {"template_keys": ["mkt_abao", "mkt_ake", "mkt_alun"]})
-        assert st == 200 and batch["ok"] and batch["count"] == 3, f"Batch onboard failed: {batch}"
+        # Batch onboard 4 roles + single onboard 2 roles: 阿报, 阿课, 阿论, 阿鸿, 阿模, 阿闲
+        st, batch = c.req("POST", "/api/market/onboard-batch", {"template_keys": ["mkt_abao", "mkt_ake", "mkt_alun", "mkt_ahong"]})
+        assert st == 200 and batch["ok"] and batch["count"] == 4, f"Batch onboard failed: {batch}"
         for tkey in ("mkt_amo", "mkt_axian"):
             st, ob = c.req("POST", "/api/market/onboard", {"template_key": tkey})
             assert st == 200 and ob["ok"], f"Onboard {tkey} failed: {ob}"
-        print("[PASS] Batch & single onboarded 阿报, 阿课, 阿论, 阿模, 阿闲")
+        print("[PASS] Batch & single onboarded 阿报, 阿课, 阿论, 阿鸿, 阿模, 阿闲")
 
         # Mark onboarding completed and verify progress update
         st, s_res = c.req("POST", "/api/settings", {"studio_name": "测试工作室", "onboarding_completed": "1"})
@@ -164,14 +178,16 @@ def main() -> None:
         assert boot1["settings"]["onboarding_completed"] == "1"
         print("[PASS] Onboarding completion & progress update OK")
 
-        # Check office snapshot seats non-overlapping
+        # Check office snapshot seats non-overlapping (10 active employees)
         st, snap = c.req("GET", "/api/office/snapshot")
-        assert st == 200 and len(snap["employees"]) == 8
+        assert st == 200 and len(snap["employees"]) == 10
         seat_pairs = [(e["seat_zone"], e["seat_slot_index"]) for e in snap["employees"]]
-        assert len(set(seat_pairs)) == 8, f"Seat collision detected: {seat_pairs}"
+        assert len(set(seat_pairs)) == 10, f"Seat collision detected: {seat_pairs}"
         alun = next(e for e in snap["employees"] if e["alias"] == "阿论")
         assert alun["memory_count"] == 4
-        print("[PASS] Cyber office dynamic seats non-overlapping (8 active employees)")
+        ahong = next(e for e in snap["employees"] if e["alias"] == "阿鸿")
+        assert ahong["memory_count"] == 4
+        print("[PASS] Cyber office dynamic seats non-overlapping (10 active employees incl. 阿设 & 阿鸿)")
 
         # Check IM arrival badge for 阿论
         st, rooms = c.req("GET", "/api/im/rooms")
@@ -180,7 +196,7 @@ def main() -> None:
         assert st == 200 and "[📑 阿论（纪论）已上岗 · 已加载 4 条记忆]" in msgs["messages"][0]["content"]
         print("[PASS] 阿论 onboarding DM greeting with mandatory badge line OK")
 
-        # Test Gherkin capture -> distill -> recall -> approval queue
+        # Test automatic memory absorption + plain-Chinese translation + approval queue
         st, chat_res = c.req(
             "POST",
             "/api/im/send",
@@ -189,11 +205,9 @@ def main() -> None:
         assert st == 200 and chat_res["ok"] and len(chat_res["captured_encounters"]) == 1
         assert "[📑 阿论（纪论）已上岗" in chat_res["replies"][0]["content"]
 
-        st, ref_res = c.req("POST", f"/api/employees/{alun['id']}/reflect")
-        assert st == 200 and ref_res["distilled_count"] >= 1
-
         st, mem_view = c.req("GET", f"/api/employees/{alun['id']}/memories")
         assert st == 200 and len(mem_view["memories"]) >= 5 and len(mem_view["edges"]) > 0
+        assert all(m.get("plain_scene") and m.get("plain_rule") for m in mem_view["memories"])
 
         # High-risk memory update -> approval queue
         st, hr_mem = c.req(
@@ -204,7 +218,7 @@ def main() -> None:
         assert st == 200 and hr_mem["queued_for_approval"] is True
         st, apprs = c.req("GET", "/api/approvals")
         assert st == 200 and any(a["id"] == hr_mem["approval_id"] and a["status"] == "pending" for a in apprs["items"])
-        print("[PASS] Gherkin Encounter -> Distill -> Edges -> High-Risk Approval Gate OK")
+        print("[PASS] Auto-absorbed Working Memory -> Plain Cards -> High-Risk Approval Gate OK")
 
         # Group @mention multi-agent relay
         st, grp_res = c.req(
@@ -242,17 +256,47 @@ def main() -> None:
         assert st == 200 and imp_res["employee"]["alias"] == "阿测"
         print("[PASS] Export & Import employee JSON template OK")
 
-        # quick_notes plugin REST test
-        st, qn_post = c.req("POST", "/api/ext/quick_notes/items", {"title": "测试车载卡扣公差", "category": "业务", "priority": "high"})
-        assert st == 200 and qn_post["ok"]
-        st, qn_get = c.req("GET", "/api/ext/quick_notes/items")
-        assert st == 200 and any(x["title"] == "测试车载卡扣公差" for x in qn_get["items"])
-        print("[PASS] Plugin quick_notes CRUD OK")
+        # Dialog-First Chat-to-Action & Plugin Market tests
+        st, plugs0 = c.req("GET", "/api/plugins")
+        assert st == 200 and len(plugs0["plugins"]) == 9
+        sched = next(p for p in plugs0["plugins"] if p["id"] == "schedule_todos")
+        assert sched["enabled"] is True
+
+        # Chat action: schedule + ledger + toggle ai_mailbox + chat-recruit
+        ami = next(e for e in snap["employees"] if e["alias"] == "阿秘")
+        ami_dm = f"dm:admin:{ami['id']}"
+
+        st, act1 = c.req("POST", "/api/im/send", {"room_id": ami_dm, "content": "明天下午3点提醒我开鸿蒙评审会"})
+        assert st == 200 and act1["action_receipts"] and act1["action_receipts"][0]["plugin_id"] == "schedule_todos"
+
+        st, act2 = c.req("POST", "/api/im/send", {"room_id": ami_dm, "content": "记一笔卖出车改支架收了 188 元"})
+        assert st == 200 and act2["action_receipts"] and act2["action_receipts"][0]["plugin_id"] == "easy_ledger"
+
+        st, act3 = c.req("POST", "/api/im/send", {"room_id": ami_dm, "content": "打开 AI 邮箱助手"})
+        assert st == 200 and act3["action_receipts"] and act3["action_receipts"][0]["plugin_id"] == "ai_mailbox"
+
+        st, rec_chat = c.req("POST", "/api/workforce/chat-recruit", {"prompt": "招一个专门盯快递售后的客服", "confirm": True})
+        assert st == 200 and rec_chat["ok"] and rec_chat["employee"]["alias"]
+
+        # Test meeting notes & smart devices webhook
+        st, mn_res = c.req("POST", "/api/ext/meeting_notes/quick", {"text": "今天确认下周五前出完鸿蒙蓝牙Demo并安排打样"})
+        assert st == 200 and mn_res["ok"] and mn_res["meeting"]["summary"]
+        st, prt_add = c.req("POST", "/api/ext/smart_devices/printers/add", {"name": "测试A1", "protocol": "bambu_lan", "host_ip": "192.168.1.99"})
+        assert st == 200 and prt_add["ok"]
+        c.req("POST", "/api/ext/smart_devices/mijia/demo", {"enabled": True, "link_printer_purifier": True})
+        c.req("POST", "/api/ext/smart_devices/mijia/control", {"did": "demo_purifier", "on": False})
+        st, prt_wh = c.req("POST", "/api/ext/smart_devices/printer-webhook", {"id": prt_add["id"], "status": "printing", "progress_pct": 42})
+        assert st == 200 and prt_wh["ok"] and prt_wh.get("purifier_auto_linked") is True
+        st, sd_ov = c.req("GET", "/api/ext/smart_devices/overview")
+        assert st == 200 and sd_ov["printers"][0]["progress_pct"] == 42
+        pur = next(d for d in sd_ov["mijia"]["devices"] if d["did"] == "demo_purifier")
+        assert pur["is_on"] is True
+        print("[PASS] 9 Built-in Plugins, Chat-to-Action, Chat-Recruit & Smart Devices Linkage OK")
 
         # /mcp JSON-RPC test
         st, mcp_list = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
         tool_names = [t["name"] for t in mcp_list["result"]["tools"]]
-        assert "load_digital_employee" in tool_names and "add_quick_note" in tool_names
+        assert "load_digital_employee" in tool_names and "schedule_add_quick" in tool_names
         st, mcp_call = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "load_digital_employee", "arguments": {"employee": "阿报", "query": "周报"}}})
         call_json = json.loads(mcp_call["result"]["content"][0]["text"])
         assert call_json["ok"] and "[📊 阿报（郑述）已上岗" in call_json["badge_header"]

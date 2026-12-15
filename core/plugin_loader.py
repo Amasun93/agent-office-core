@@ -1,4 +1,4 @@
-"""Zero-intrusion Business Plugin Loader for modules/<plugin_id>/."""
+"""Zero-intrusion Business Plugin Loader & Built-in Plugin Market Manager."""
 
 from __future__ import annotations
 
@@ -8,9 +8,16 @@ import os
 import sqlite3
 from typing import Any, Callable
 
-from core.db import BASE_DIR, DB_LOCK, get_db
+from core.db import BASE_DIR, DB_LOCK, get_db, get_setting, set_setting
 
 MODULES_DIR = os.path.join(BASE_DIR, "modules")
+
+_CATEGORY_ORDER = {
+    "效率与日常": 0,
+    "经营与业务": 1,
+    "智能连接与硬件": 2,
+    "其他扩展": 3,
+}
 
 
 class PluginContext:
@@ -73,7 +80,7 @@ class PluginManager:
             try:
                 with open(manifest_path, "r", encoding="utf-8") as f:
                     manifest = json.load(f)
-                if not manifest.get("enabled", True):
+                if manifest.get("enabled") is False:
                     continue
                 pid = str(manifest.get("id") or entry).strip()
                 ctx = PluginContext(pid, manifest)
@@ -87,13 +94,20 @@ class PluginManager:
                             mod.register(ctx)
                 self.contexts[pid] = ctx
                 has_panel = os.path.isfile(os.path.join(pdir, "panel.js"))
+                cat = str(manifest.get("category") or "效率与日常")
                 self.plugins.append(
                     {
                         "id": pid,
                         "name": str(manifest.get("name") or pid),
                         "icon": str(manifest.get("icon") or "🧩"),
+                        "category": cat,
+                        "category_order": _CATEGORY_ORDER.get(cat, 9),
+                        "sort_order": int(manifest.get("sort_order") or 50),
                         "description": str(manifest.get("description") or ""),
                         "version": str(manifest.get("version") or "1.0.0"),
+                        "default_enabled": bool(manifest.get("default_enabled", False)),
+                        "paired_agents": [str(x) for x in (manifest.get("paired_agents") or [])],
+                        "quick_example": str(manifest.get("quick_example") or ""),
                         "has_panel": has_panel,
                         "panel_url": f"/api/ext/{pid}/panel.js" if has_panel else "",
                     }
@@ -104,13 +118,71 @@ class PluginManager:
                         "id": entry,
                         "name": entry,
                         "icon": "⚠️",
+                        "category": "其他扩展",
+                        "category_order": 9,
+                        "sort_order": 99,
                         "description": f"加载失败: {exc}",
                         "version": "0.0.0",
+                        "default_enabled": False,
+                        "paired_agents": [],
+                        "quick_example": "",
                         "has_panel": False,
                         "error": str(exc),
                     }
                 )
+        self.plugins.sort(key=lambda x: (x.get("category_order", 9), x.get("sort_order", 50), x["id"]))
         return self.plugins
+
+    def get_enabled_ids(self, conn: sqlite3.Connection) -> set[str]:
+        raw = get_setting(conn, "enabled_plugins_json", "")
+        valid_ids = {p["id"] for p in self.plugins if not p.get("error")}
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    # Migrate quick_notes -> schedule_todos seamlessly
+                    cleaned = []
+                    for x in parsed:
+                        sx = "schedule_todos" if x == "quick_notes" else str(x)
+                        if sx in valid_ids and sx not in cleaned:
+                            cleaned.append(sx)
+                    return set(cleaned)
+            except Exception:
+                pass
+        return {p["id"] for p in self.plugins if p.get("default_enabled") and not p.get("error")}
+
+    def list_plugins(self, conn: sqlite3.Connection) -> list[dict[str, Any]]:
+        enabled_ids = self.get_enabled_ids(conn)
+        out: list[dict[str, Any]] = []
+        for p in self.plugins:
+            item = dict(p)
+            pid = item["id"]
+            item["enabled"] = pid in enabled_ids
+            ctx = self.contexts.get(pid)
+            live_summary = ""
+            if ctx and callable(ctx.summary_provider):
+                try:
+                    live_summary = ctx.summary_provider(conn) or ""
+                except Exception:
+                    live_summary = ""
+            item["live_summary"] = live_summary
+            out.append(item)
+        return out
+
+    def set_plugin_enabled(self, conn: sqlite3.Connection, plugin_id: str, enabled: bool) -> dict[str, Any]:
+        pid = str(plugin_id or "").strip()
+        meta = next((p for p in self.plugins if p["id"] == pid), None)
+        if not meta:
+            return {"ok": False, "error": f"未找到插件：{pid}"}
+        cur = self.get_enabled_ids(conn)
+        if enabled:
+            cur.add(pid)
+        else:
+            cur.discard(pid)
+        ordered = [p["id"] for p in self.plugins if p["id"] in cur]
+        set_setting(conn, "enabled_plugins_json", json.dumps(ordered, ensure_ascii=False))
+        conn.commit()
+        return {"ok": True, "plugin": meta, "enabled": enabled, "plugins": self.list_plugins(conn)}
 
     def dispatch_route(self, method: str, plugin_id: str, subpath: str, query: dict, body: dict, user: dict) -> tuple[int, Any, str]:
         if subpath == "/panel.js" and method.upper() == "GET":
@@ -140,7 +212,10 @@ class PluginManager:
         with DB_LOCK:
             conn = get_db()
             try:
+                enabled_ids = self.get_enabled_ids(conn)
                 for pid, ctx in self.contexts.items():
+                    if pid not in enabled_ids:
+                        continue
                     if callable(ctx.summary_provider):
                         try:
                             s = ctx.summary_provider(conn)

@@ -110,6 +110,7 @@ def init_core_schema(conn: sqlite3.Connection) -> None:
         "voice_enabled": "0",
         "onboarding_completed": "0",
         "onboarding_checklist_dismissed": "0",
+        "enabled_plugins_json": '["schedule_todos"]',
         "mcp_token": "aoc_" + secrets.token_hex(16),
     }
     for k, v in defaults.items():

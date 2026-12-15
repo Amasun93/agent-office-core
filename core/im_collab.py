@@ -9,7 +9,7 @@ import sqlite3
 from typing import Any
 
 from core.db import DB_LOCK, get_db, now_str
-from core import cogmem_gherkin, hr_workforce, llm_gateway
+from core import chat_actions, cogmem_gherkin, hr_workforce, llm_gateway
 
 _REMEMBER_TRIGGERS = ("记住", "记一下", "下次注意", "别忘了", "以后都要", "记下来")
 
@@ -307,19 +307,21 @@ def _ensure_badge_header(reply_text: str, emp: dict[str, Any], total_memories: i
     return f"{expected}\n{clean}"
 
 
-def _build_offline_guidance(emp: dict[str, Any], user_text: str, recall_res: dict[str, Any]) -> str:
+def _build_offline_guidance(emp: dict[str, Any], user_text: str, recall_res: dict[str, Any], action_ctx: str = "") -> str:
     header = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {recall_res['total_active_count']} 条记忆]"
     recalled = recall_res.get("recalled") or []
     mem_summary = "\n".join(
-        f"- **{m['title']}**（{m.get('tier_label') or m.get('tier', '做法')} · 激活分 {m.get('activation_score', 1.0)}）"
+        f"- **{m['title']}**"
         for m in recalled[:4]
-    ) or "- 当前岗位已就绪，待补充更多经验。"
+    ) or "- 当前岗位已就绪，平时聊到的规矩我都会自动记住。"
+    act_block = f"\n✅ **已为你直接处理**：\n{action_ctx}\n" if action_ctx else ""
     return (
         f"{header}\n"
-        f"收到你的消息：「{user_text[:60]}」。\n\n"
-        f"当前系统尚未配置大模型 API Key（DeepSeek / 豆包 / 通义千问等），已为你完成 **CogMem-Gherkin 认知记忆扩散检索**：\n"
+        f"收到：「{user_text[:60]}」。\n"
+        f"{act_block}\n"
+        f"我已经结合下面这些自带/学到的工作经验准备好帮你：\n"
         f"{mem_summary}\n\n"
-        f"👉 请前往左侧 **「⚙️ 模型与系统后台」** 填入任意国产模型 API Key（如 DeepSeek 或火山方舟豆包）并测试连通，即可解锁完整专业推理。"
+        f"👉 目前还没填 AI 密钥，请到左侧 **「⚙️ 系统与 AI 设置」** 粘贴你的 DeepSeek 或豆包 API Key，马上就能和我正常对话。"
     )
 
 
@@ -331,6 +333,7 @@ def _generate_agent_reply_outside_lock(
     history_msgs: list[dict[str, str]],
     relay_context: str = "",
     plugin_context: str = "",
+    action_context: str = "",
     slot: str = "primary",
 ) -> tuple[str, dict[str, Any]]:
     badge_line = f"[{emp['badge_icon']} {emp['alias']}（{emp['real_name']}）已上岗 · 已加载 {recall_res['total_active_count']} 条记忆]"
@@ -341,13 +344,15 @@ def _generate_agent_reply_outside_lock(
         f"【绝对红线】{emp['red_lines']}\n\n"
         f"【回复硬性格式】\n"
         f"1. 第一行必须严格原样输出：{badge_line}\n"
-        f"2. 以「{emp['alias']}」第一人称职业口吻直接回答问题、给可执行建议或产出草稿，先讲结论与关键动作，不演戏闲扯。\n"
+        f"2. 以「{emp['alias']}」第一人称职业口吻直接回答问题、给可执行建议或产出草稿，用通俗大白话讲清要点，不演戏闲扯。\n"
         f"3. 遇到没有提供的真实实验数据、财务数字或未核实事实，必须标注 [待核/待补]，严禁编造。\n"
     )
     if recall_res.get("prompt_block"):
-        sys_prompt += f"\n【本次扩散激活的 Gherkin 长期记忆（共 {recall_res['total_active_count']} 条，已激活最相关 {recall_res['loaded_count']} 条）】\n{recall_res['prompt_block']}\n"
+        sys_prompt += f"\n【本次自动调取的长期工作经验（共 {recall_res['total_active_count']} 条，已加载相关 {recall_res['loaded_count']} 条）】\n{recall_res['prompt_block']}\n"
     if plugin_context:
         sys_prompt += f"\n【工作台业务插件实时摘要】\n{plugin_context}\n"
+    if action_context:
+        sys_prompt += f"\n【系统刚刚已经替主理人直接落地执行的动作（请在回复里自然确认）】\n{action_context}\n"
     if relay_context:
         sys_prompt += f"\n【前序同事刚产出的接力内容（请在此基础上继续推进）】\n{relay_context}\n"
 
@@ -368,7 +373,7 @@ def _generate_agent_reply_outside_lock(
         }
         return final_text, meta
 
-    offline_text = _build_offline_guidance(emp, user_text, recall_res)
+    offline_text = _build_offline_guidance(emp, user_text, recall_res, action_ctx=action_context)
     meta = {
         "mode": "offline_cogmem",
         "reason": res.get("error") or "未配置 API Key",
@@ -386,14 +391,28 @@ def send_chat_and_reply(
     display_name: str,
     slot: str = "primary",
     plugin_context_fn=None,
+    plugin_manager: Any = None,
 ) -> dict[str, Any]:
-    """Handle user message -> permission check -> memory capture -> @mention relay -> LLM call outside DB_LOCK."""
+    """Handle user message -> dialog-first action -> permission check -> auto memory upgrade -> @mention relay."""
     text = str(user_text or "").strip()
     if not text:
         return {"ok": False, "error": "消息内容不能为空"}
     uname = str(username or "admin").strip().lower()
 
-    # Step 1: Under DB_LOCK, validate room, save user message, resolve target employees & recall Gherkin memories
+    # Step 0: Dialog-first intent execution (only outside locks so plugin routes can lock safely)
+    action_out = {"receipts": [], "context_note": ""}
+    if plugin_manager is not None:
+        try:
+            action_out = chat_actions.try_execute_chat_action(
+                text=text,
+                username=uname,
+                display_name=display_name or uname,
+                plugin_manager=plugin_manager,
+            )
+        except Exception:
+            action_out = {"receipts": [], "context_note": ""}
+
+    # Step 1: Under DB_LOCK, validate room, save user message, resolve target employees & auto-absorb memories
     with DB_LOCK:
         conn = get_db()
         try:
@@ -424,18 +443,36 @@ def send_chat_and_reply(
                 created_by=uname,
             )
 
-            # Capture Encounter automatically if user says "记住 / 下次注意 / 别忘了"
+            # Auto-learn & immediately absorb when user says "记住 / 下次注意 / 别忘了"
             captured_encounters: list[dict[str, Any]] = []
             if any(k in text for k in _REMEMBER_TRIGGERS) and targets:
                 for t_emp in targets:
+                    clean_rule_title = re.sub(r"^(?:请)?(?:记住|记一下|下次注意|别忘了|以后都要|记下来)[：:，,\s]*", "", text).strip()[:32] or text[:24]
                     enc = cogmem_gherkin.capture_encounter(
                         conn,
                         agent_id=t_emp["id"],
-                        title=f"对话叮嘱：{text[:24]}",
+                        title=f"对话叮嘱：{clean_rule_title}",
                         raw_text=text,
                         source_type="user_correction",
                     )
-                    captured_encounters.append({"agent": t_emp["alias"], "encounter_id": enc["id"]})
+                    up = cogmem_gherkin.upsert_memory(
+                        conn,
+                        agent_id=t_emp["id"],
+                        title=clean_rule_title,
+                        content=text,
+                        tier="experience",
+                        origin="instance_learned",
+                        source_encounter_ids=[enc["id"]],
+                    )
+                    if up.get("id"):
+                        conn.execute("UPDATE cog_encounters SET consumed_by_id = ? WHERE id = ?", (up["id"], enc["id"]))
+                        conn.commit()
+                    captured_encounters.append({
+                        "agent": t_emp["alias"],
+                        "encounter_id": enc["id"],
+                        "memory_id": up.get("id", ""),
+                        "queued_for_approval": bool(up.get("queued_for_approval")),
+                    })
 
             # Prepare history & recall snapshot for each target
             hist_rows = conn.execute(
@@ -468,8 +505,11 @@ def send_chat_and_reply(
             history_msgs=history_msgs,
             relay_context=relay_str,
             plugin_context=plugin_ctx,
+            action_context=action_out.get("context_note") or "",
             slot=slot,
         )
+        if action_out.get("receipts"):
+            meta["action_receipts"] = action_out["receipts"]
         reply_payloads.append((t_emp, reply_text, meta))
         relay_acc.append(f"【{t_emp['alias']}（{t_emp['title']}）的回复】\n{reply_text[:1200]}")
 
@@ -502,6 +542,7 @@ def send_chat_and_reply(
         "user_message": user_msg,
         "replies": saved_replies,
         "captured_encounters": captured_encounters,
+        "action_receipts": action_out.get("receipts") or [],
     }
 
 
@@ -614,6 +655,17 @@ def act_on_ticket(
             raw_text=f"工单「{row['title']}」被打回返工。原因：{reason}。后续同类交付前必须提前自检核对。",
             source_type="ticket_rework",
         )
+        up = cogmem_gherkin.upsert_memory(
+            conn,
+            agent_id=str(row["to_agent_id"]),
+            title=f"返工教训：{row['title'][:18]}",
+            content=f"收到交付「{row['title']}」时，注意核查：{reason}。交付前先自检通过再提交。",
+            tier="experience",
+            origin="instance_learned",
+            source_encounter_ids=[captured_encounter["id"]],
+        )
+        if up.get("id"):
+            conn.execute("UPDATE cog_encounters SET consumed_by_id = ? WHERE id = ?", (up["id"], captured_encounter["id"]))
     else:
         return {"ok": False, "error": f"不支持的操作: {action}"}
 

@@ -443,11 +443,12 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     human_msg_cnt = int(
                         conn.execute("SELECT COUNT(*) FROM im_messages WHERE sender_type = 'human'").fetchone()[0]
                     )
+                    plugins_list = PLUGIN_MANAGER.list_plugins(conn)
                 finally:
                     conn.close()
             step_profile = bool(not user.get("must_change_pwd") or settings.get("studio_name", "我的数字工作室") != "我的数字工作室")
             step_llm = bool(llm_gateway.is_llm_ready("primary"))
-            step_hire = len(employees) > 3
+            step_hire = len(employees) > 4
             step_chat = human_msg_cnt > 0
             onboarding_progress = {
                 "step_profile": step_profile,
@@ -463,6 +464,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     "settings": settings,
                     "employees": employees,
                     "market": market,
+                    "plugins": plugins_list,
                     "office": office,
                     "pending_approvals": pending_approvals,
                     "onboarding_progress": onboarding_progress,
@@ -470,7 +472,23 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             )
 
         if path == "/api/plugins":
-            return self._send_json(200, {"ok": True, "plugins": PLUGIN_MANAGER.plugins})
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, {"ok": True, "plugins": PLUGIN_MANAGER.list_plugins(conn)})
+                finally:
+                    conn.close()
+
+        if path == "/api/plugins/toggle":
+            pid = str(body.get("plugin_id") or "").strip()
+            enabled = bool(body.get("enabled", True))
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = PLUGIN_MANAGER.set_plugin_enabled(conn, pid, enabled)
+                    return self._send_json(200 if res.get("ok") else 404, res)
+                finally:
+                    conn.close()
 
         if path.startswith("/api/ext/"):
             rest = path[len("/api/ext/"):]
@@ -683,6 +701,17 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             )
             return self._send_json(200, res)
 
+        if path == "/api/plugins/toggle":
+            pid = str(body.get("plugin_id") or "").strip()
+            enabled = bool(body.get("enabled", True))
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = PLUGIN_MANAGER.set_plugin_enabled(conn, pid, enabled)
+                    return self._send_json(200 if res.get("ok") else 404, res)
+                finally:
+                    conn.close()
+
         if path.startswith("/api/ext/"):
             rest = path[len("/api/ext/"):]
             parts = rest.split("/", 1)
@@ -698,6 +727,30 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     res = hr_workforce.route_task(conn, str(body.get("task") or ""))
                     res["ok"] = True
                     return self._send_json(200, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/workforce/chat-recruit":
+            prompt_text = str(body.get("prompt") or "").strip()
+            confirm_install = bool(body.get("confirm", False))
+            if not prompt_text:
+                return self._send_json(400, {"ok": False, "error": "用一句话描述想招的人吧，比如：招个盯快递售后的客服"})
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    existing_aliases = {e["alias"] for e in hr_workforce.list_employees(conn, include_archived=True)}
+                finally:
+                    conn.close()
+            draft = hr_workforce.chat_generate_employee_draft(prompt_text, existing_aliases)
+            if not confirm_install:
+                return self._send_json(200, {"ok": True, "draft": draft})
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = hr_workforce.recruit_custom_employee(
+                        conn, draft, actor_username=user["username"], use_llm_polish=False
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
                 finally:
                     conn.close()
 
@@ -843,6 +896,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 display_name=user["display_name"],
                 slot=str(body.get("slot") or "primary"),
                 plugin_context_fn=PLUGIN_MANAGER.build_agent_plugin_context,
+                plugin_manager=PLUGIN_MANAGER,
             )
             return self._send_json(200 if res.get("ok") else 400, res)
 

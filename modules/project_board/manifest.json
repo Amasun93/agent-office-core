@@ -1,0 +1,12 @@
+{
+  "id": "project_board",
+  "name": "轻量推进看板",
+  "icon": "📊",
+  "category": "效率与日常",
+  "sort_order": 30,
+  "version": "1.0.0",
+  "default_enabled": false,
+  "paired_agents": ["阿秘", "阿鸿", "阿模"],
+  "quick_example": "新开个项目：车载无线充底座3D打印改造",
+  "description": "4 个阶段看板（想法 → 进行中 → 等反馈 → 已搞定），一眼盯住手头同时在推的几摊事。"
+}
