@@ -23,15 +23,20 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from core import (
+    auto_review,
+    byoa_dispatch,
     capability_hub,
     cogmem_gherkin,
     custom_builder,
     cyber_office,
     db,
     hr_workforce,
+    iam_collab,
     im_collab,
     llm_gateway,
+    mcp_hub,
     org_capabilities,
+    shared_inbox,
     studio_os,
 )
 from core.plugin_loader import PluginManager
@@ -60,6 +65,11 @@ def bootstrap_system() -> None:
         conn = db.get_db()
         try:
             db.init_core_schema(conn)
+            iam_collab.init_iam_schema(conn)
+            mcp_hub.init_mcp_hub_schema(conn)
+            byoa_dispatch.init_byoa_schema(conn)
+            shared_inbox.init_shared_inbox_schema(conn)
+            auto_review.init_auto_review_schema(conn)
             cogmem_gherkin.init_cogmem_schema(conn)
             hr_workforce.init_hr_schema(conn)
             im_collab.init_im_schema(conn)
@@ -89,6 +99,35 @@ def _start_optional_lounge_scheduler() -> None:
                 pass
 
     t = threading.Thread(target=_loop, name="aoc_lounge_sched", daemon=True)
+    t.start()
+
+
+def _start_optional_review_scheduler() -> None:
+    def _loop() -> None:
+        import datetime as _dt
+        while True:
+            time.sleep(60)
+            try:
+                now = _dt.datetime.now()
+                if now.hour != 22 or now.minute != 30:
+                    continue
+                today_s = now.strftime("%Y-%m-%d")
+                with db.DB_LOCK:
+                    conn = db.get_db()
+                    try:
+                        en = db.get_setting(conn, "auto_review_enabled", "1") == "1"
+                        last_d = db.get_setting(conn, "last_auto_review_date", "")
+                        if not en or last_d == today_s:
+                            continue
+                        db.set_setting(conn, "last_auto_review_date", today_s)
+                        conn.commit()
+                    finally:
+                        conn.close()
+                auto_review.run_auto_review(allow_llm=True, period_type="daily")
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_loop, name="aoc_review_sched", daemon=True)
     t.start()
 
 
@@ -472,11 +511,36 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
         ip = str((self.client_address or ("", 0))[0])
         return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
-    def _build_mcp_client_info(self, conn) -> dict[str, Any]:
+    def _extract_bearer_token(self, query: dict[str, list[str]]) -> str:
+        auth_hdr = str(self.headers.get("Authorization") or "").strip()
+        if auth_hdr.lower().startswith("bearer "):
+            return auth_hdr[7:].strip()
+        if self.headers.get("X-MCP-Token"):
+            return str(self.headers.get("X-MCP-Token") or "").strip()
+        return str((query.get("token") or [""])[0]).strip()
+
+    def _require_byoa_actor(self, query: dict[str, list[str]]) -> dict[str, Any] | None:
+        u = self._current_user()
+        if u:
+            return {"username": u["username"], "role": u["role"], "display_name": u["display_name"]}
+        tok = self._extract_bearer_token(query)
+        if tok:
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    auth = mcp_hub.authenticate_mcp_token(conn, tok)
+                finally:
+                    conn.close()
+            if auth and ("byoa" in auth.get("scopes", set()) or "admin" in auth.get("scopes", set())):
+                return {"username": auth["username"], "role": auth["role"], "display_name": auth["label"]}
+        self._send_json(401, {"ok": False, "error": "需要登录态或具备 BYOA 权限的 Bearer Token"})
+        return None
+
+    def _build_mcp_client_info(self, conn, username: str = "admin") -> dict[str, Any]:
         host = str(self.headers.get("Host") or "127.0.0.1:3100").strip()
         scheme = "https" if self._is_https_request() else "http"
         mcp_url = f"{scheme}://{host}/mcp"
-        mcp_token = db.get_setting(conn, "mcp_token", "")
+        mcp_token = iam_collab.ensure_user_mcp_token(conn, username)
         allow_local = db.get_setting(conn, "mcp_allow_local_notoken", "1") == "1"
         cfg_obj = {
             "mcpServers": {
@@ -488,13 +552,22 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                 }
             }
         }
+        ai_setup_prompt = (
+            f"请帮我把我电脑上的 AI 客户端连接到我的数字工作室：\n"
+            f"1. 将以下 MCP Server 配置写入我的 MCP 配置文件：\n{json.dumps(cfg_obj, ensure_ascii=False, indent=2)}\n"
+            f"2. 连接成功后调用 `list_digital_employees` 验证连通；\n"
+            f"3. 如需把这台电脑绑定为 24 小时可跨端派活的 BYOA 算力节点，请运行：\n"
+            f"`python scripts/byoa_agent.py --server {scheme}://{host} --token {mcp_token} --device-id home-pc --name 我的主力电脑`"
+        )
         return {
             "ok": True,
             "mcp_url": mcp_url,
             "mcp_token": mcp_token,
             "allow_local_notoken": allow_local,
             "config_json": json.dumps(cfg_obj, ensure_ascii=False, indent=2),
+            "ai_setup_prompt": ai_setup_prompt,
             "doctor_cmd": f"python scripts/doctor.py --url {scheme}://{host} --mcp-token {mcp_token}",
+            "byoa_cmd": f"python scripts/byoa_agent.py --server {scheme}://{host} --token {mcp_token} --device-id my-computer --name 我的电脑",
         }
 
     def do_GET(self) -> None:
@@ -659,7 +732,93 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             with db.DB_LOCK:
                 conn = db.get_db()
                 try:
-                    return self._send_json(200, self._build_mcp_client_info(conn))
+                    return self._send_json(200, self._build_mcp_client_info(conn, user["username"]))
+                finally:
+                    conn.close()
+
+        if path == "/api/mcp/overview":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    info = self._build_mcp_client_info(conn, user["username"])
+                    info["scoped_keys"] = mcp_hub.list_scoped_mcp_keys(conn)
+                    info["logs"] = mcp_hub.list_mcp_call_logs(conn, limit=50)
+                    return self._send_json(200, info)
+                finally:
+                    conn.close()
+
+        if path == "/api/byoa/overview":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    info = self._build_mcp_client_info(conn, user["username"])
+                    return self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "devices": byoa_dispatch.list_devices(conn),
+                            "dispatches": byoa_dispatch.list_dispatches(conn, limit=40),
+                            "strategy": byoa_dispatch.get_engine_strategy(conn),
+                            "byoa_cmd": info["byoa_cmd"],
+                            "mcp_token": info["mcp_token"],
+                            "ai_setup_prompt": info["ai_setup_prompt"],
+                        },
+                    )
+                finally:
+                    conn.close()
+
+        if path == "/api/inbox/items":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, {"ok": True, "items": shared_inbox.list_inbox_files(conn)})
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/inbox/download/"):
+            iid = path.split("/")[4]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    item, fp = shared_inbox.get_inbox_file_for_download(conn, iid)
+                finally:
+                    conn.close()
+            if not item or not fp:
+                return self._send_json(404, {"ok": False, "error": "文件不存在或已到期自动清理"})
+            with open(fp, "rb") as f:
+                raw = f.read()
+            from urllib.parse import quote as _urlquote
+            disp_name = _urlquote(str(item["filename"]))
+            self.send_response(200)
+            self.send_header("Content-Type", str(item["mime_type"] or "application/octet-stream"))
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{disp_name}")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
+        if path == "/api/reviews/overview":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, auto_review.list_reviews_overview(conn))
+                finally:
+                    conn.close()
+
+        if path == "/api/briefing/morning":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, auto_review.build_morning_briefing(conn, PLUGIN_MANAGER))
+                finally:
+                    conn.close()
+
+        if path == "/api/users":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, {"ok": True, "users": iam_collab.list_users(conn)})
                 finally:
                     conn.close()
 
@@ -853,41 +1012,142 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
         query = parse_qs(parsed.query)
-        body = self._read_json_body()
 
-        # Standard JSON-RPC 2.0 MCP Server (remote access strictly requires Bearer mcp_token)
-        if path == "/mcp":
-            auth_hdr = str(self.headers.get("Authorization") or "").strip()
-            tok = ""
-            if auth_hdr.lower().startswith("bearer "):
-                tok = auth_hdr[7:].strip()
-            elif self.headers.get("X-MCP-Token"):
-                tok = str(self.headers.get("X-MCP-Token") or "").strip()
-            elif (query.get("token") or [""])[0]:
-                tok = str((query.get("token") or [""])[0]).strip()
-
+        # Binary or JSON upload for Cross-Device File Drop Box (before _read_json_body cap)
+        if path == "/api/inbox/upload":
+            user = self._require_auth()
+            if not user:
+                return
+            ctype = str(self.headers.get("Content-Type") or "").lower()
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > shared_inbox.MAX_FILE_BYTES + 1024 * 1024:
+                return self._send_json(413, {"ok": False, "error": "单个文件不能超过 35 MB"})
+            if "application/json" in ctype:
+                b = self._read_json_body()
+                fname = str(b.get("filename") or "upload.txt")
+                if b.get("content_base64"):
+                    import base64
+                    raw = base64.b64decode(str(b["content_base64"]))
+                else:
+                    raw = str(b.get("content_text") or "").encode("utf-8")
+                title = str(b.get("title") or "")
+                note = str(b.get("note") or "")
+                ttl_days = int(b.get("ttl_days") or 14)
+            else:
+                raw = self.rfile.read(length) if length > 0 else b""
+                fname = unquote(str(self.headers.get("X-Filename") or (query.get("filename") or ["upload.bin"])[0]))
+                title = unquote(str((query.get("title") or [""])[0]))
+                note = unquote(str((query.get("note") or [""])[0]))
+                ttl_days = int((query.get("ttl_days") or ["14"])[0] or 14)
             with db.DB_LOCK:
                 conn = db.get_db()
                 try:
-                    expected_tok = db.get_setting(conn, "mcp_token", "")
-                    allow_local = db.get_setting(conn, "mcp_allow_local_notoken", "1") == "1"
+                    res = shared_inbox.save_inbox_file(
+                        conn,
+                        filename=fname,
+                        raw_bytes=raw,
+                        sender_username=user["username"],
+                        sender_name=user["display_name"],
+                        title=title,
+                        note=note,
+                        ttl_days=ttl_days,
+                        source="web",
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
                 finally:
                     conn.close()
 
+        body = self._read_json_body()
+
+        # Standard JSON-RPC 2.0 MCP Server (supports master key, personal member keys, & scoped sub-keys)
+        if path == "/mcp":
+            tok = self._extract_bearer_token(query)
             req_id = body.get("id")
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    allow_local = db.get_setting(conn, "mcp_allow_local_notoken", "1") == "1"
+                    mcp_auth = mcp_hub.authenticate_mcp_token(conn, tok) if tok else None
+                finally:
+                    conn.close()
+
             if tok:
-                if not expected_tok or not hmac.compare_digest(tok, expected_tok):
+                if not mcp_auth:
                     return self._send_json(
                         401,
                         {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": "Invalid MCP Bearer token"}},
                     )
             else:
-                if not (self._is_loopback_request() and allow_local):
+                if self._is_loopback_request() and allow_local:
+                    mcp_auth = {
+                        "valid": True,
+                        "label": "本机直连",
+                        "username": "admin",
+                        "role": "super_admin",
+                        "scopes": {"read", "write", "byoa", "admin"},
+                    }
+                else:
                     return self._send_json(
                         401,
                         {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": "MCP Bearer token required for remote access"}},
                     )
-            return self._handle_mcp(body)
+            return self._handle_mcp(body, mcp_auth=mcp_auth, client_ip=self._client_ip())
+
+        # BYOA Node endpoints (allow session cookie OR valid Bearer token with byoa scope)
+        if path in ("/api/byoa/register", "/api/byoa/poll", "/api/byoa/complete"):
+            actor = self._require_byoa_actor(query)
+            if not actor:
+                return
+            if path == "/api/byoa/register":
+                with db.DB_LOCK:
+                    conn = db.get_db()
+                    try:
+                        res = byoa_dispatch.bind_device(
+                            conn,
+                            device_id=str(body.get("device_id") or ""),
+                            device_name=str(body.get("device_name") or ""),
+                            owner_username=actor["username"],
+                            device_role=str(body.get("device_role") or "personal_main"),
+                            os_info=str(body.get("os_info") or ""),
+                            workspace_path=str(body.get("workspace_path") or ""),
+                            runner_mode=str(body.get("runner_mode") or "auto"),
+                            capabilities=body.get("capabilities") if isinstance(body.get("capabilities"), list) else None,
+                            mark_online=True,
+                        )
+                        return self._send_json(200 if res.get("ok") else 400, res)
+                    finally:
+                        conn.close()
+            if path == "/api/byoa/poll":
+                with db.DB_LOCK:
+                    conn = db.get_db()
+                    try:
+                        res = byoa_dispatch.poll_next_dispatch(
+                            conn,
+                            device_id=str(body.get("device_id") or ""),
+                            owner_username=actor["username"],
+                            device_name=str(body.get("device_name") or ""),
+                            os_info=str(body.get("os_info") or ""),
+                            workspace_path=str(body.get("workspace_path") or ""),
+                            runner_mode=str(body.get("runner_mode") or "auto"),
+                        )
+                        return self._send_json(200 if res.get("ok") else 400, res)
+                    finally:
+                        conn.close()
+            if path == "/api/byoa/complete":
+                with db.DB_LOCK:
+                    conn = db.get_db()
+                    try:
+                        res = byoa_dispatch.complete_dispatch(
+                            conn,
+                            dispatch_id=str(body.get("dispatch_id") or ""),
+                            device_id=str(body.get("device_id") or ""),
+                            ok=bool(body.get("ok", True)),
+                            output_text=str(body.get("output_text") or ""),
+                            error_text=str(body.get("error_text") or ""),
+                        )
+                        return self._send_json(200, res)
+                    finally:
+                        conn.close()
 
         if path == "/api/auth/login":
             cip = self._client_ip()
@@ -1489,9 +1749,150 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     if body.get("allow_local_notoken") is not None:
                         db.set_setting(conn, "mcp_allow_local_notoken", "1" if body.get("allow_local_notoken") else "0")
                     if body.get("rotate", True):
-                        db.set_setting(conn, "mcp_token", "aoc_" + secrets.token_hex(16))
+                        iam_collab.rotate_user_mcp_token(conn, user["username"])
                     conn.commit()
-                    return self._send_json(200, self._build_mcp_client_info(conn))
+                    return self._send_json(200, self._build_mcp_client_info(conn, user["username"]))
+                finally:
+                    conn.close()
+
+        if path == "/api/mcp/keys":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = mcp_hub.issue_scoped_mcp_key(
+                        conn,
+                        name=str(body.get("name") or ""),
+                        scopes=body.get("scopes") if isinstance(body.get("scopes"), list) else ["read"],
+                        owner_username=user["username"],
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/mcp/keys/") and path.endswith("/revoke"):
+            kid = path.split("/")[4]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = mcp_hub.revoke_scoped_mcp_key(conn, kid)
+                    return self._send_json(200 if res.get("ok") else 404, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/byoa/dispatch":
+            res = byoa_dispatch.create_dispatch(
+                PLUGIN_MANAGER,
+                task_text=str(body.get("task") or body.get("task_text") or ""),
+                employee=str(body.get("employee") or "阿台"),
+                target_device=str(body.get("target_device") or "auto"),
+                permission_mode=str(body.get("permission_mode") or "safe"),
+                requested_by=user["username"],
+                display_name=user["display_name"],
+                is_super_admin=(user.get("role") == "super_admin"),
+                allow_failover=bool(body.get("allow_failover", True)),
+                approved_by_owner=bool(body.get("approved_by_owner", False)),
+            )
+            return self._send_json(200 if res.get("ok") else 400, res)
+
+        if path == "/api/byoa/strategy":
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    st_val = byoa_dispatch.set_engine_strategy(conn, str(body.get("strategy") or "byoa_first"))
+                    return self._send_json(200, {"ok": True, "strategy": st_val})
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/byoa/dispatches/") and path.endswith("/decide"):
+            did = path.split("/")[4]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = byoa_dispatch.approve_or_reject_dispatch(conn, did, bool(body.get("approve", True)))
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/byoa/devices/") and path.endswith("/delete"):
+            dev_id = path.split("/")[4]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    return self._send_json(200, byoa_dispatch.delete_device(conn, dev_id))
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/inbox/items/") and path.endswith("/pin"):
+            iid = path.split("/")[4]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = shared_inbox.toggle_pin_inbox_file(conn, iid, bool(body.get("pinned", True)))
+                    return self._send_json(200 if res.get("ok") else 404, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/inbox/items/") and path.endswith("/delete"):
+            iid = path.split("/")[4]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = shared_inbox.delete_inbox_file(conn, iid)
+                    return self._send_json(200 if res.get("ok") else 404, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/reviews/run":
+            res = auto_review.run_auto_review(allow_llm=True, period_type="manual")
+            return self._send_json(200, res)
+
+        if path.startswith("/api/reviews/items/") and path.endswith("/rollback"):
+            iid = path.split("/")[4]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = auto_review.rollback_review_item(conn, iid)
+                    return self._send_json(200 if res.get("ok") else 404, res)
+                finally:
+                    conn.close()
+
+        if path == "/api/reviews/toggle":
+            en = bool(body.get("enabled", True))
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    db.set_setting(conn, "auto_review_enabled", "1" if en else "0")
+                    conn.commit()
+                    return self._send_json(200, {"ok": True, "enabled": en})
+                finally:
+                    conn.close()
+
+        if path == "/api/users":
+            if user.get("role") != "super_admin":
+                return self._send_json(403, {"ok": False, "error": "仅主理人可管理协作者账号"})
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = iam_collab.create_collaborator(
+                        conn,
+                        username=str(body.get("username") or ""),
+                        display_name=str(body.get("display_name") or ""),
+                        password=str(body.get("password") or ""),
+                        role=str(body.get("role") or "member"),
+                    )
+                    return self._send_json(200 if res.get("ok") else 400, res)
+                finally:
+                    conn.close()
+
+        if path.startswith("/api/users/") and path.endswith("/toggle"):
+            if user.get("role") != "super_admin":
+                return self._send_json(403, {"ok": False, "error": "仅主理人可管理协作者账号"})
+            uid = path.split("/")[3]
+            with db.DB_LOCK:
+                conn = db.get_db()
+                try:
+                    res = iam_collab.toggle_user_active(conn, uid, bool(body.get("active", True)))
+                    return self._send_json(200 if res.get("ok") else 400, res)
                 finally:
                     conn.close()
 
@@ -1551,12 +1952,19 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     conn.close()
         return self._send_json(404, {"ok": False, "error": "Unknown PUT endpoint"})
 
-    def _handle_mcp(self, rpc: dict[str, Any]) -> None:
+    def _handle_mcp(self, rpc: dict[str, Any], *, mcp_auth: dict[str, Any] | None = None, client_ip: str = "") -> None:
         req_id = rpc.get("id")
         method = str(rpc.get("method") or "").strip()
         params = rpc.get("params") or {}
 
-        all_tools = _build_builtin_mcp_tools() + capability_hub.build_capability_mcp_tools() + PLUGIN_MANAGER.collect_mcp_tools()
+        all_tools = (
+            _build_builtin_mcp_tools()
+            + capability_hub.build_capability_mcp_tools()
+            + byoa_dispatch.build_byoa_mcp_tools(PLUGIN_MANAGER)
+            + shared_inbox.build_inbox_mcp_tools()
+            + auto_review.build_review_mcp_tools()
+            + PLUGIN_MANAGER.collect_mcp_tools()
+        )
         tool_map = {t["name"]: t for t in all_tools}
 
         if method == "initialize":
@@ -1584,13 +1992,53 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
             tname = str(params.get("name") or "")
             targs = params.get("arguments") or {}
             tool = tool_map.get(tname)
+            auth_info = mcp_auth or {"label": "本机直连", "username": "admin", "scopes": {"read", "write", "byoa", "admin"}}
+            req_scope = mcp_hub.required_scope_for_tool(tname)
+            if req_scope not in auth_info.get("scopes", set()) and "admin" not in auth_info.get("scopes", set()):
+                with db.DB_LOCK:
+                    conn = db.get_db()
+                    try:
+                        mcp_hub.record_mcp_call(
+                            conn,
+                            key_label=auth_info["label"],
+                            owner_username=auth_info["username"],
+                            client_ip=client_ip,
+                            tool_name=tname,
+                            status="denied",
+                            duration_ms=0,
+                            summary=f"缺少 {req_scope} 权限",
+                        )
+                    finally:
+                        conn.close()
+                return self._send_json(
+                    200,
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32003, "message": f"Permission denied: requires '{req_scope}' scope"}},
+                )
             if not tool:
                 return self._send_json(
                     200,
                     {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {tname}"}},
                 )
+            t0 = time.time()
             try:
                 out = tool["handler"](targs if isinstance(targs, dict) else {})
+                dur = int((time.time() - t0) * 1000)
+                ok_flag = out.get("ok", True) if isinstance(out, dict) else True
+                with db.DB_LOCK:
+                    conn = db.get_db()
+                    try:
+                        mcp_hub.record_mcp_call(
+                            conn,
+                            key_label=auth_info["label"],
+                            owner_username=auth_info["username"],
+                            client_ip=client_ip,
+                            tool_name=tname,
+                            status="ok" if ok_flag else "error",
+                            duration_ms=dur,
+                            summary=json.dumps(out, ensure_ascii=False)[:140] if isinstance(out, dict) else "",
+                        )
+                    finally:
+                        conn.close()
                 return self._send_json(
                     200,
                     {
@@ -1600,6 +2048,22 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
                     },
                 )
             except Exception as exc:
+                dur = int((time.time() - t0) * 1000)
+                with db.DB_LOCK:
+                    conn = db.get_db()
+                    try:
+                        mcp_hub.record_mcp_call(
+                            conn,
+                            key_label=auth_info["label"],
+                            owner_username=auth_info["username"],
+                            client_ip=client_ip,
+                            tool_name=tname,
+                            status="error",
+                            duration_ms=dur,
+                            summary=str(exc)[:140],
+                        )
+                    finally:
+                        conn.close()
                 return self._send_json(
                     200,
                     {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}},
@@ -1613,6 +2077,7 @@ class AgentOfficeHandler(BaseHTTPRequestHandler):
 def run_server(host: str, port: int) -> None:
     bootstrap_system()
     _start_optional_lounge_scheduler()
+    _start_optional_review_scheduler()
     srv = ThreadingHTTPServer((host, port), AgentOfficeHandler)
     print(f"AgentOffice Core v{studio_os.APP_VERSION} running at http://{host}:{port}/", flush=True)
     try:

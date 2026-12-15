@@ -381,9 +381,9 @@ def main() -> None:
         assert st == 200 and bkp["ok"] and "mcp_token" not in json.dumps(bkp) and "password_hash" not in json.dumps(bkp)
         print("[PASS] DSM Studio OS (Dual Changelog, Wish Workshop, Ctrl+K Search, Safe Backup) OK")
 
-        # v2.4.0 / v2.5.0 Checks: Schedule Secretary + ICS + Hook, Custom Suites/Modules, Reorder & Deploy Captain
+        # v2.4.0 / v2.5.0 / v2.6.0 Checks
         st, hlth = c.req("GET", "/api/health")
-        assert st == 200 and hlth["version"] == "2.5.0", f"Expected v2.5.0, got {hlth}"
+        assert st == 200 and hlth["version"] == "2.6.0", f"Expected v2.6.0, got {hlth}"
 
         st, sc1 = c.req("POST", "/api/ext/schedule_todos/secretary-chat", {"text": "周五下午2点安排车贴打样测试"})
         assert st == 200 and sc1["ok"] and "[📋 阿秘（秦秘）日程秘书]" in sc1["reply"]
@@ -507,6 +507,89 @@ def main() -> None:
         )
         assert json.loads(doc_res.stdout)["ok"] is True
         print("[PASS] scripts/doctor.py Live Check OK")
+
+        # v2.6.0 Checks: Scoped MCP Keys + Audit Logs, BYOA Nodes + Pull Worker + Guardrails, Drop Box, 24h Auto-Review & Collaborator Accounts
+        st_k, sk_res = c.req("POST", "/api/mcp/keys", {"name": "只读测试钥匙", "scopes": ["read"]})
+        assert st_k == 200 and sk_res["ok"] and sk_res["raw_token"].startswith("aock_")
+        ro_tok = sk_res["raw_token"]
+        ro_kid = sk_res["key"]["id"]
+        st_r1, r1 = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "list_digital_employees", "arguments": {}}}, extra_headers={"Authorization": f"Bearer {ro_tok}"})
+        assert st_r1 == 200 and "result" in r1
+        st_r2, r2 = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "schedule_add_quick", "arguments": {"text": "不应允许"}}}, extra_headers={"Authorization": f"Bearer {ro_tok}"})
+        assert st_r2 == 200 and r2.get("error", {}).get("code") == -32003
+        st_ov, mcp_ov = c.req("GET", "/api/mcp/overview")
+        assert st_ov == 200 and len(mcp_ov["logs"]) >= 2 and any(lg["status"] == "denied" for lg in mcp_ov["logs"])
+        c.req("POST", f"/api/mcp/keys/{ro_kid}/revoke", {})
+        st_rev, _ = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 33, "method": "tools/list", "params": {}}, extra_headers={"Authorization": f"Bearer {ro_tok}"})
+        assert st_rev == 401
+        print("[PASS] Scoped MCP Sub-Keys, Permission Enforcement, Audit Logs & Revoke OK")
+
+        # BYOA Node Registration + Worker Pull + High-Risk Gate + Offline Failover
+        byoa_cmd_base = [
+            sys.executable, os.path.join(ROOT, "scripts", "byoa_agent.py"),
+            "--server", BASE_URL, "--token", mcp_tok, "--device-id", "test-mac", "--name", "测试MacMini",
+            "--workspace", ROOT, "--runner", "builtin", "--once",
+        ]
+        subprocess.run(byoa_cmd_base, check=True, capture_output=True, text=True)
+
+        st_d1, d1 = c.req("POST", "/api/byoa/dispatch", {"target_device": "test-mac", "employee": "阿台", "task": "盘点一下根目录脚本文件", "permission_mode": "safe"})
+        assert st_d1 == 200 and d1["status"] == "queued"
+        subprocess.run(byoa_cmd_base, check=True, capture_output=True, text=True)
+        st_bov, bov = c.req("GET", "/api/byoa/overview")
+        assert st_bov == 200 and any(x["device_id"] == "test-mac" and x["online"] for x in bov["devices"])
+        done_dp = next(x for x in bov["dispatches"] if x["id"] == d1["dispatch"]["id"])
+        assert done_dp["status"] == "done" and "测试MacMini" in done_dp["output_text"]
+
+        st_d2, d2 = c.req("POST", "/api/byoa/dispatch", {"target_device": "test-mac", "employee": "阿台", "task": "rm -rf 清空数据库"})
+        assert st_d2 == 200 and d2["status"] == "pending_approval" and d2["risk_reason"]
+        subprocess.run(byoa_cmd_base, check=True, capture_output=True, text=True)
+        c.req("POST", f"/api/byoa/dispatches/{d2['dispatch']['id']}/decide", {"approve": True})
+        subprocess.run(byoa_cmd_base, check=True, capture_output=True, text=True)
+        st_bov2, bov2 = c.req("GET", "/api/byoa/overview")
+        done_dp2 = next(x for x in bov2["dispatches"] if x["id"] == d2["dispatch"]["id"])
+        assert done_dp2["status"] == "done"
+
+        st_d3, d3 = c.req("POST", "/api/byoa/dispatch", {"target_device": "offline-ghost-pc", "employee": "阿秘", "task": "总结本周重要工作", "allow_failover": True})
+        assert st_d3 == 200 and d3["status"] == "done" and d3["actual_route"] == "cloud_failover"
+        print("[PASS] BYOA Node Pull-Worker, High-Risk Approval Gate & Cloud Failover OK")
+
+        # Cross-Device File Drop Box (Binary upload + download + MCP tool)
+        raw_payload = "# 跨端测试文档\nHello AgentOffice v2.6!".encode("utf-8")
+        up_req = urllib.request.Request(
+            f"{BASE_URL}/api/inbox/upload?filename=test_note.md&ttl_days=7",
+            data=raw_payload,
+            headers={"Content-Type": "application/octet-stream", "X-Filename": "test_note.md"},
+            method="POST",
+        )
+        with c.opener.open(up_req, timeout=10) as ur:
+            up_res = json.loads(ur.read().decode("utf-8"))
+        assert up_res["ok"] and up_res["item"]["filename"] == "test_note.md"
+        with c.opener.open(BASE_URL + up_res["item"]["download_url"], timeout=10) as dr:
+            assert dr.read() == raw_payload
+        st_pull, m_pull = c.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "pull_delivered_file", "arguments": {"item_id": up_res["item"]["id"]}}}, extra_headers={"Authorization": f"Bearer {mcp_tok}"})
+        assert st_pull == 200 and "Hello AgentOffice v2.6!" in m_pull["result"]["content"][0]["text"]
+        print("[PASS] Cross-Device File Drop Box Binary Upload/Download & MCP Tools OK")
+
+        # 24h Event-Gated Auto-Review & Morning Briefing
+        st_rev1, rev1 = c.req("POST", "/api/reviews/run", {})
+        assert st_rev1 == 200 and rev1["status"] == "completed" and rev1["approved_count"] >= 1
+        rvi_id = rev1["items"][0]["id"]
+        st_rb, rb_res = c.req("POST", f"/api/reviews/items/{rvi_id}/rollback", {})
+        assert st_rb == 200 and rb_res["status"] == "rolled_back"
+        st_rev2, rev2 = c.req("POST", "/api/reviews/run", {})
+        assert st_rev2 == 200 and rev2["status"] == "skipped_idle"
+        st_br, br = c.req("GET", "/api/briefing/morning")
+        assert st_br == 200 and br["ok"] and br["speak_text"] and br["inbox_count"] >= 1
+        print("[PASS] 24h Event-Gated Auto-Review, Rollback & Morning Voice Briefing OK")
+
+        # Multi-Member Collaborator Account
+        st_u1, u1 = c.req("POST", "/api/users", {"username": "partner1", "display_name": "合作同事小张", "password": "pass1234", "role": "member"})
+        assert st_u1 == 200 and u1["ok"]
+        c2 = Client(BASE_URL)
+        st_ul, _ = c2.req("POST", "/api/auth/login", {"username": "partner1", "password": "pass1234"})
+        st_um, um = c2.req("GET", "/api/mcp/client-config")
+        assert st_ul == 200 and st_um == 200 and um["mcp_token"].startswith("aoc_u_") and um["mcp_token"] != mcp_tok
+        print("[PASS] Multi-Member Collaborator Account & Isolated Personal MCP Token OK")
 
         print("\nALL INTEGRATION CHECKS PASSED!")
     except Exception:

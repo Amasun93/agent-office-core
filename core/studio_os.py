@@ -13,9 +13,20 @@ from typing import Any
 
 from core.db import BASE_DIR, now_str
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 
 BUILTIN_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v2.6.0",
+        "title": "全核心对齐版：一等公民 MCP 授权监控、BYOA 本地算力派活与跨端投递箱",
+        "date": "2026-12-15",
+        "author": "系统内置",
+        "items": [
+            {"tag": "算力", "tone": "blue", "text": "上线「🔌 MCP 与本机算力 (BYOA)」中枢：支持绑定家里 Mac mini / 办公室电脑心跳拉取执行，带高危拦截、3跳防环路、假成功拦截与离线自动切云端容灾"},
+            {"tag": "安全", "tone": "green", "text": "升级 MCP 为一等公民：支持签发分权子钥匙（只读 / 读写 / BYOA）、实时工具调用审计日志与多成员独立个人 MCP 密钥"},
+            {"tag": "协作", "tone": "purple", "text": "新增「📦 跨端文件投递箱」（手机与电脑 AI 互传 35MB 内临时文件，自动到期清理）、24h 事件门控员工自动复盘与「☀️ 今日早安语音简报」"},
+        ],
+    },
     {
         "version": "v2.5.0",
         "title": "正式开源交付版：安全护栏、一键搬家与插件防冲突升级",
@@ -414,8 +425,22 @@ def global_search(conn: sqlite3.Connection, plugin_manager: Any, query: str) -> 
                     "target_id": p["id"],
                 })
 
-    # 6. Optional quick records (schedules, meetings, docs) when query is present
+    # 6. Optional quick records (schedules, meetings, docs) & BYOA devices when query is present
     if q:
+        try:
+            for d in conn.execute("SELECT device_id, device_name, workspace_path FROM byoa_devices LIMIT 20").fetchall():
+                if _hit(d["device_id"], d["device_name"], d["workspace_path"], "byoa", "电脑", "算力"):
+                    results.append({
+                        "group": "BYOA 算力节点",
+                        "icon": "💻",
+                        "title": f"{d['device_name']} ({d['device_id']})",
+                        "sub": str(d["workspace_path"] or "本机电脑算力节点")[:46],
+                        "action_type": "tab",
+                        "tab": "byoa",
+                        "target_id": d["device_id"],
+                    })
+        except Exception:
+            pass
         for table, grp, ico, pid, sql in (
             ("mod_schedule_todos", "日程待办", "📅", "schedule_todos", "SELECT id, title, due_date AS sub FROM mod_schedule_todos ORDER BY created_at DESC LIMIT 20"),
             ("mod_meeting_notes", "会议纪要", "🎙️", "meeting_notes", "SELECT id, title, summary AS sub FROM mod_meeting_notes ORDER BY created_at DESC LIMIT 15"),

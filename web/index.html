@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgentOffice Core · 数字员工协同工作台</title>
-  <link rel="stylesheet" href="/static/tokens.css?v=2.5.0" />
-  <link rel="stylesheet" href="/static/app.css?v=2.5.0" />
+  <link rel="stylesheet" href="/static/tokens.css?v=2.6.0" />
+  <link rel="stylesheet" href="/static/app.css?v=2.6.0" />
 </head>
 <body>
   <!-- 登录屏 -->
@@ -38,7 +38,7 @@
           <div class="brand-mark">✦</div>
           <div style="min-width:0;">
             <div class="brand-title" id="sideStudioName">我的数字工作室</div>
-            <div class="brand-sub" id="sideVersionSub">数字员工办公室 v2.5.0</div>
+            <div class="brand-sub" id="sideVersionSub">数字员工办公室 v2.6.0</div>
           </div>
         </div>
 
@@ -55,13 +55,14 @@
         <div id="pluginNavSlot"></div>
 
         <div class="nav-section-lbl">系统与定制</div>
+        <button class="nav-btn" data-tab="byoa"><span class="nav-main"><span>🔌</span><span class="nav-lbl">MCP 与本机算力</span></span><span id="navByoaBadge" class="nav-pill">BYOA</span></button>
         <button class="nav-btn" data-tab="settings"><span class="nav-main"><span>⚙️</span><span class="nav-lbl">系统与 AI 设置</span></span></button>
       </div>
 
       <div style="padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:4px;">
         <button id="openNavPrefsBtn" type="button" class="nav-btn" onclick="AOC.openNavPrefsModal()"><span class="nav-main"><span>🎛️</span><span class="nav-lbl">自定义菜单</span></span></button>
         <button id="openGuideBtn" type="button" class="nav-btn" onclick="AOC.openOnboardingWizard(1)"><span class="nav-main"><span>🧭</span><span class="nav-lbl">新手开箱向导</span></span></button>
-        <button id="openChangelogBtn" type="button" class="nav-btn" onclick="AOC.openChangelogModal()"><span class="nav-main"><span>🔖</span><span class="nav-lbl">版本 <span id="verSideTag">v2.5.0</span> · 更新说明</span></span><span id="verUnreadDot" class="ver-dot hidden"></span></button>
+        <button id="openChangelogBtn" type="button" class="nav-btn" onclick="AOC.openChangelogModal()"><span class="nav-main"><span>🔖</span><span class="nav-lbl">版本 <span id="verSideTag">v2.6.0</span> · 更新说明</span></span><span id="verUnreadDot" class="ver-dot hidden"></span></button>
         <button id="logoutBtn" type="button" class="nav-btn" style="color:var(--red);"><span class="nav-main"><span>↪</span><span class="nav-lbl">退出登录</span></span></button>
       </div>
     </aside>
@@ -170,6 +171,10 @@
                   <path d="M4 7l8 6 8-6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
                 <span>打开 AI 邮箱助手</span>
+              </button>
+              <button type="button" class="hero-pill" onclick="AOC.openMorningBriefingModal()">
+                <span>☀️</span>
+                <span>今日早安语音简报</span>
               </button>
             </div>
 
@@ -326,6 +331,7 @@
             <div class="seg-group" id="wfSubSeg">
               <button type="button" class="seg-btn active" data-sub="capabilities">🧬 员工记忆与技能</button>
               <button type="button" class="seg-btn" data-sub="workflows">🔀 成型工作流</button>
+              <button type="button" class="seg-btn" data-sub="reviews">🌙 自动复盘与回执</button>
               <button type="button" class="seg-btn" data-sub="recruit">🧭 一句话招人</button>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -340,6 +346,10 @@
 
           <div id="wfWorkflowsPane" class="hidden">
             <div id="workflowsRoot"></div>
+          </div>
+
+          <div id="wfReviewsPane" class="hidden">
+            <div id="reviewsHubRoot"></div>
           </div>
 
           <div id="wfRecruitPane" class="hidden">
@@ -397,6 +407,11 @@
         <!-- Tab: Dynamic Plugin Mount -->
         <section id="tab-plugin" class="tab-pane hidden">
           <div id="pluginMountRoot"></div>
+        </section>
+
+        <!-- Tab: MCP Hub, BYOA Nodes & Cross-Device File Drop Box -->
+        <section id="tab-byoa" class="tab-pane hidden">
+          <div id="byoaRoot"></div>
         </section>
 
         <!-- Tab: Settings & Domestic LLM Keys -->
@@ -511,6 +526,17 @@
               </div>
             </div>
           </div>
+
+          <!-- 协作者与成员子账号 -->
+          <div class="bento-card" style="margin-top:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+              <div>
+                <strong style="font-size:15.5px;">👥 协作者与团队子账号管理</strong>
+                <div class="muted" style="font-size:12.5px;margin-top:2px;">邀请伙伴加入一起用工作台，每位成员各自拥有隔离的个人 MCP 密钥与电脑节点</div>
+              </div>
+            </div>
+            <div id="usersCollabMount" class="muted" style="font-size:12.5px;">加载成员中...</div>
+          </div>
         </section>
       </main>
     </div>
@@ -535,7 +561,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/pixel_office.js?v=2.5.0"></script>
-  <script src="/static/app.js?v=2.5.0"></script>
+  <script src="/static/pixel_office.js?v=2.6.0"></script>
+  <script src="/static/app.js?v=2.6.0"></script>
 </body>
 </html>

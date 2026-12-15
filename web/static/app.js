@@ -211,9 +211,12 @@
         const sub = b.dataset.sub;
         document.getElementById('wfCapabilitiesPane').classList.toggle('hidden', sub !== 'capabilities');
         document.getElementById('wfWorkflowsPane').classList.toggle('hidden', sub !== 'workflows');
+        const revPane = document.getElementById('wfReviewsPane');
+        if (revPane) revPane.classList.toggle('hidden', sub !== 'reviews');
         document.getElementById('wfRecruitPane').classList.toggle('hidden', sub !== 'recruit');
         if (sub === 'capabilities') renderCapabilitiesHub();
         if (sub === 'workflows') renderWorkflowsView();
+        if (sub === 'reviews') renderReviewsHub();
       });
     });
 
@@ -415,6 +418,7 @@
       office: '🏢 赛博办公室',
       workforce: '🧬 团队能力与工作流',
       plugins: '🏬 部门与人才市场',
+      byoa: '🔌 MCP 与本机算力 (BYOA)',
       settings: '⚙️ 系统与 AI 设置',
     };
     const pObj = state.plugins.find((x) => x.id === pluginId);
@@ -438,6 +442,9 @@
       populateSysSettings();
       loadClientMcpConfig();
       loadCapabilityHubConfig();
+      loadUsersCollabCard();
+    } else if (tab === 'byoa') {
+      await renderByoaHub();
     } else if (tab === 'plugin' && pluginId) {
       await mountPlugin(pluginId);
     }
@@ -2222,6 +2229,7 @@
       { id: 'office', label: '赛博办公室', icon: '🏢', visible: true, locked: false },
       { id: 'workforce', label: '团队能力与工作流', icon: '🧬', visible: true, locked: false },
       { id: 'plugins', label: '部门市场', icon: '🏬', visible: true, locked: false },
+      { id: 'byoa', label: 'MCP 与本机算力', icon: '🔌', visible: true, locked: false },
     ];
   }
 
@@ -3091,6 +3099,541 @@
     }
   }
 
+  /* ==================== BYOA Local Compute, Scoped MCP Hub, Drop Box, Auto-Review & Morning Briefing ==================== */
+  function setByoaSub(sub) {
+    state.byoaSub = sub || 'nodes';
+    renderByoaHub();
+  }
+
+  async function renderByoaHub() {
+    const root = document.getElementById('byoaRoot');
+    if (!root) return;
+    const sub = state.byoaSub || 'nodes';
+    root.innerHTML = '<div class="bento-card muted">正在加载 MCP 与本机算力中枢...</div>';
+
+    const [byoaRes, mcpRes, boxRes] = await Promise.all([
+      api('/api/byoa/overview'),
+      api('/api/mcp/overview'),
+      api('/api/inbox/items'),
+    ]);
+    const devs = (byoaRes && byoaRes.devices) || [];
+    const disps = (byoaRes && byoaRes.dispatches) || [];
+    const strategy = (byoaRes && byoaRes.strategy) || 'byoa_first';
+    const keys = (mcpRes && mcpRes.scoped_keys) || [];
+    const logs = (mcpRes && mcpRes.logs) || [];
+    const boxItems = (boxRes && boxRes.items) || [];
+    const onlineCnt = devs.filter((d) => d.online).length;
+
+    const badge = document.getElementById('navByoaBadge');
+    if (badge) badge.textContent = onlineCnt ? `${onlineCnt}在线` : 'BYOA';
+
+    const headerHtml = `
+      <div class="bento-card" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h2 style="margin:0;font-size:17px;">🔌 MCP 授权与本机算力协同中心 (BYOA)</h2>
+            <p class="muted" style="margin:4px 0 0;font-size:12.5px;">把家里 Mac mini / 办公室电脑接进工作室，手机外网直接给本地电脑派活（0 云端大模型扣费），支持分权子钥匙与跨端互传文件。</p>
+          </div>
+          <div class="seg-group">
+            <button type="button" class="seg-btn ${sub === 'nodes' ? 'active' : ''}" onclick="AOC.setByoaSub('nodes')">💻 本机算力 (${onlineCnt}/${devs.length})</button>
+            <button type="button" class="seg-btn ${sub === 'mcp' ? 'active' : ''}" onclick="AOC.setByoaSub('mcp')">🔑 MCP 钥匙与监控</button>
+            <button type="button" class="seg-btn ${sub === 'inbox' ? 'active' : ''}" onclick="AOC.setByoaSub('inbox')">📦 跨端文件箱 (${boxItems.length})</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    let bodyHtml = '';
+    if (sub === 'nodes') {
+      const devOpts = ['<option value="auto">🤖 自动选在线电脑（离线切云端兜底）</option>']
+        .concat(devs.map((d) => `<option value="${esc(d.device_id)}">${d.online ? '🟢' : '⚪'} ${esc(d.device_name)} (${esc(d.device_id)})</option>`))
+        .join('');
+      const empOpts = state.employees.map((e) => `<option value="${esc(e.alias)}">${esc(e.badge_icon)} ${esc(e.alias)}（${esc(e.title)}）</option>`).join('');
+
+      bodyHtml = `
+        <div class="cards-grid-2" style="margin-bottom:14px;">
+          <div class="bento-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+              <strong style="font-size:15px;">💻 已绑定电脑节点</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.renderByoaHub()">刷新心跳</button>
+                <button type="button" class="btn btn-sm btn-primary" onclick="AOC.openBindByoaModal()">+ 绑定家里/办公室电脑</button>
+              </div>
+            </div>
+            <div style="margin-bottom:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="muted" style="font-size:12px;">算力路由策略：</span>
+              <select id="byoaStrategySel" class="inp" style="width:auto;height:32px;font-size:12.5px;" onchange="AOC.saveByoaStrategy(this.value)">
+                <option value="byoa_first" ${strategy === 'byoa_first' ? 'selected' : ''}>本机电脑优先（0 扣费 · 离线自动切云端）</option>
+                <option value="cloud_first" ${strategy === 'cloud_first' ? 'selected' : ''}>云端大模型优先（极速响应）</option>
+                <option value="byoa_only" ${strategy === 'byoa_only' ? 'selected' : ''}>仅限本机电脑执行（不走云端兜底）</option>
+              </select>
+            </div>
+            ${devs.length ? devs.map((d) => `
+              <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--hairline);background:var(--bg);margin-bottom:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <div>
+                    <strong>${d.online ? '🟢' : '⚪'} ${esc(d.device_name)}</strong>
+                    <span class="muted" style="font-size:11.5px;margin-left:4px;">(${esc(d.device_id)})</span>
+                  </div>
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <span class="badge-soft ${d.online ? 'badge-green' : ''}">${d.online ? '在线就绪' : '离线'}</span>
+                    <button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);padding:2px 6px;" onclick="AOC.deleteByoaDevice('${esc(d.device_id)}')">移除</button>
+                  </div>
+                </div>
+                <div class="muted" style="font-size:11.5px;margin-top:4px;">
+                  系统：${esc(d.os_info || '未知')} · 归属：${esc(d.owner_username)} · 最近心跳：${esc(d.last_heartbeat_at || '从未连接')}
+                </div>
+                ${d.workspace_path ? `<div class="muted" style="font-size:11px;margin-top:2px;word-break:break-all;">工作区：<code>${esc(d.workspace_path)}</code></div>` : ''}
+              </div>
+            `).join('') : '<div class="empty" style="padding:20px;">还没有在线电脑节点，点右上「+ 绑定家里/办公室电脑」拿一条连接命令即可接入。</div>'}
+          </div>
+
+          <div class="bento-card">
+            <strong style="font-size:15px;">⚡ 手机/网页远程给电脑派活</strong>
+            <p class="muted" style="font-size:12px;margin:4px 0 10px;">支持高危命令拦截（删除/改权限需你点批准）、3 跳防死循环与假成功检测；电脑关机时自动切云端兜底。</p>
+            <form id="byoaDispatchForm" style="display:flex;flex-direction:column;gap:8px;">
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                <select id="byoaTargetSel" class="inp">${devOpts}</select>
+                <select id="byoaEmpSel" class="inp">${empOpts}</select>
+              </div>
+              <textarea id="byoaTaskInp" class="textarea" rows="3" placeholder="例如：帮我检查家里工作区里的 3D 打印切片 STL 文件，列出待打印清单并总结给阿模..." required></textarea>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <select id="byoaPermSel" class="inp" style="width:auto;font-size:12px;">
+                  <option value="safe">安全只读模式（推荐）</option>
+                  <option value="auto">允许读写本机工作区</option>
+                </select>
+                <button type="submit" class="btn btn-primary btn-sm">🚀 派发任务</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div class="bento-card">
+          <strong style="font-size:15px;">📋 最近跨端派活与回执记录</strong>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+            ${disps.length ? disps.map((dp) => `
+              <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--hairline);background:var(--bg);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div>
+                    <span class="badge-soft ${dp.status === 'done' ? 'badge-green' : (dp.status === 'pending_approval' ? 'badge-blue' : '')}">${esc(dp.status)}</span>
+                    <strong style="font-size:13.5px;margin-left:6px;">${esc(dp.agent_alias)} → ${esc(dp.actual_route || dp.target_device_id)}</strong>
+                  </div>
+                  <span class="muted" style="font-size:11.5px;">${esc(dp.created_at)}</span>
+                </div>
+                <div style="font-size:12.5px;margin-top:6px;">${esc(dp.task_text)}</div>
+                ${dp.risk_reason ? `<div style="font-size:12px;color:#b45309;margin-top:4px;">⚠️ 高危护栏拦截：${esc(dp.risk_reason)}</div>` : ''}
+                ${dp.output_text ? `<div class="muted" style="font-size:12px;margin-top:6px;white-space:pre-wrap;background:var(--card);padding:8px;border-radius:8px;">${esc(dp.output_text.slice(0, 360))}</div>` : ''}
+                ${dp.error_text ? `<div style="font-size:12px;color:var(--red);margin-top:4px;">❌ ${esc(dp.error_text)}</div>` : ''}
+                ${dp.status === 'pending_approval' ? `
+                  <div style="display:flex;gap:8px;margin-top:8px;">
+                    <button type="button" class="btn btn-sm btn-primary" onclick="AOC.decideByoaDispatch('${esc(dp.id)}', true)">✓ 批准放行执行</button>
+                    <button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.decideByoaDispatch('${esc(dp.id)}', false)">拒绝取消</button>
+                  </div>
+                ` : ''}
+              </div>
+            `).join('') : '<div class="muted" style="padding:12px 0;">暂无派活记录。</div>'}
+          </div>
+        </div>
+      `;
+    } else if (sub === 'mcp') {
+      bodyHtml = `
+        <div class="cards-grid-2" style="margin-bottom:14px;">
+          <div class="bento-card">
+            <strong style="font-size:15px;">🤖 给本地 AI 的一句话自动配置指令</strong>
+            <p class="muted" style="font-size:12px;margin:4px 0 8px;">复制发给电脑上的 Antigravity / Codex / Claude / Cursor，AI 会自己写入 MCP 配置并调测试工具。</p>
+            <textarea id="byoaAiPromptBox" class="textarea" rows="6" readonly style="font-family:var(--font-mono);font-size:11.5px;background:var(--bg);">${esc((mcpRes && mcpRes.ai_setup_prompt) || '')}</textarea>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+              <button type="button" class="btn btn-sm btn-tonal" onclick="AOC.rotateMcpToken().then(()=>AOC.renderByoaHub())">重置我的密钥</button>
+              <button type="button" class="btn btn-sm btn-primary" onclick="AOC.copyDeployPrompt('byoaAiPromptBox')">一键复制给 AI</button>
+            </div>
+          </div>
+
+          <div class="bento-card">
+            <strong style="font-size:15px;">🗝️ 签发受限子钥匙（只读 / 读写 / 算力节点）</strong>
+            <p class="muted" style="font-size:12px;margin:4px 0 10px;">给外部协作者、测试机或单台 Mac mini 单独发受限钥匙，随时一键吊销，不影响你的主密钥。</p>
+            <form id="mcpIssueKeyForm" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+              <input id="mcpKeyNameInp" class="inp" placeholder="备注名称（例：办公室公共机只读）" required />
+              <div style="display:flex;gap:12px;font-size:12.5px;flex-wrap:wrap;">
+                <label><input type="checkbox" class="mcp-sc-chk" value="read" checked /> 只读记忆与日程</label>
+                <label><input type="checkbox" class="mcp-sc-chk" value="write" /> 写入日程/记账/文档</label>
+                <label><input type="checkbox" class="mcp-sc-chk" value="byoa" /> 接入 BYOA 电脑节点</label>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">+ 生成子钥匙</button>
+            </form>
+            <div id="mcpNewKeyReveal" class="hidden" style="padding:10px;border-radius:10px;background:rgba(22,163,74,0.08);border:1px solid rgba(22,163,74,0.3);margin-bottom:10px;font-size:12px;"></div>
+            ${keys.map((k) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--hairline);margin-bottom:6px;font-size:12px;">
+                <div>
+                  <strong>${esc(k.name)}</strong> <code class="muted">${esc(k.token_prefix)}</code>
+                  <div class="muted" style="font-size:11px;">权限：${esc((k.scopes || []).join(', '))} · 调用 ${k.call_count || 0} 次</div>
+                </div>
+                ${k.active
+                  ? `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.revokeMcpKey('${esc(k.id)}')">吊销</button>`
+                  : '<span class="badge-soft">已吊销</span>'}
+              </div>
+            `).join('') || '<div class="muted" style="font-size:12px;">暂无签发子钥匙。</div>'}
+          </div>
+        </div>
+
+        <div class="bento-card">
+          <strong style="font-size:15px;">📡 最近 MCP 工具调用审计日志</strong>
+          <div style="overflow-x:auto;margin-top:10px;">
+            <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+              <thead><tr style="text-align:left;border-bottom:1px solid var(--border);"><th style="padding:6px;">时间</th><th>钥匙身份</th><th>来源 IP</th><th>工具名称</th><th>状态</th><th>耗时</th></tr></thead>
+              <tbody>
+                ${logs.length ? logs.map((lg) => `
+                  <tr style="border-bottom:1px solid var(--hairline);">
+                    <td style="padding:6px;white-space:nowrap;">${esc(lg.created_at)}</td>
+                    <td style="padding:6px;">${esc(lg.key_label)}</td>
+                    <td style="padding:6px;">${esc(lg.client_ip)}</td>
+                    <td style="padding:6px;"><code>${esc(lg.tool_name)}</code></td>
+                    <td style="padding:6px;"><span class="badge-soft ${lg.status === 'ok' ? 'badge-green' : ''}">${esc(lg.status)}</span></td>
+                    <td style="padding:6px;" class="num">${lg.duration_ms || 0}ms</td>
+                  </tr>
+                `).join('') : '<tr><td colspan="6" class="muted" style="padding:12px;">暂无 MCP 调用日志。</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="bento-card" style="margin-bottom:14px;">
+          <strong style="font-size:15px;">📤 上传文件到跨端投递箱（手机 / 网页 / 家里电脑 AI 互通）</strong>
+          <p class="muted" style="font-size:12px;margin:4px 0 10px;">单文件最大 35 MB；本地电脑 AI 可通过 MCP 工具 <code>list_shared_inbox</code> / <code>upload_shared_file</code> 自动收发方案、截图或 3D 模型。</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <input id="inboxFileInp" type="file" class="inp" style="flex:1;min-width:200px;" />
+            <select id="inboxTtlSel" class="inp" style="width:auto;">
+              <option value="14">保留 14 天（默认）</option>
+              <option value="3">保留 3 天</option>
+              <option value="7">保留 7 天</option>
+              <option value="30">保留 30 天</option>
+              <option value="0">置顶长期保留</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" onclick="AOC.uploadSharedInboxFile()">⬆️ 立即投递</button>
+          </div>
+        </div>
+
+        <div class="bento-card">
+          <strong style="font-size:15px;">📥 当前投递箱文件（共 ${boxItems.length} 份）</strong>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+            ${boxItems.length ? boxItems.map((it) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--hairline);background:var(--bg);flex-wrap:wrap;">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-weight:600;font-size:13.5px;">${it.is_pinned ? '📌 ' : '📄 '}${esc(it.title)}</div>
+                  <div class="muted" style="font-size:11.5px;margin-top:2px;">
+                    ${esc(it.filename)} · ${Math.max(1, Math.round((it.size_bytes || 0) / 1024))} KB · 投递人：${esc(it.sender_name)} · ${it.is_pinned ? '长期置顶' : ('到期：' + esc(it.expires_at || '不限'))}
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <a href="${esc(it.download_url)}" class="btn btn-sm btn-tonal" download="${esc(it.filename)}">下载</a>
+                  <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.pinInboxItem('${esc(it.id)}', ${!it.is_pinned})">${it.is_pinned ? '取消置顶' : '置顶'}</button>
+                  <button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="AOC.deleteInboxItem('${esc(it.id)}')">删除</button>
+                </div>
+              </div>
+            `).join('') : '<div class="empty" style="padding:20px;">投递箱暂无文件。</div>'}
+          </div>
+        </div>
+      `;
+    }
+
+    root.innerHTML = headerHtml + bodyHtml;
+
+    root.querySelector('#byoaDispatchForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const res = await api('/api/byoa/dispatch', {
+        method: 'POST',
+        body: {
+          target_device: document.getElementById('byoaTargetSel').value,
+          employee: document.getElementById('byoaEmpSel').value,
+          task: document.getElementById('byoaTaskInp').value.trim(),
+          permission_mode: document.getElementById('byoaPermSel').value,
+        },
+      });
+      if (res.ok) {
+        toast(res.message || `派活状态：${res.status}`);
+        renderByoaHub();
+      } else {
+        toast(res.error || '派活失败');
+      }
+    });
+
+    root.querySelector('#mcpIssueKeyForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('mcpKeyNameInp').value.trim();
+      const scopes = Array.from(document.querySelectorAll('.mcp-sc-chk:checked')).map((c) => c.value);
+      const res = await api('/api/mcp/keys', { method: 'POST', body: { name, scopes } });
+      if (res.ok) {
+        const box = document.getElementById('mcpNewKeyReveal');
+        if (box) {
+          box.innerHTML = `✅ 子钥匙已生成（仅展示这一次，请立即复制）：<br/><code style="word-break:break-all;font-weight:700;">${esc(res.raw_token)}</code>`;
+          box.classList.remove('hidden');
+        }
+        toast('子钥匙已生成');
+      } else {
+        toast(res.error || '生成失败');
+      }
+    });
+  }
+
+  function openBindByoaModal() {
+    api('/api/byoa/overview').then((res) => {
+      const cmd = (res && res.byoa_cmd) || 'python scripts/byoa_agent.py --server ... --token ... --device-id home-macmini';
+      openModal(`
+        <h3 style="margin:0 0 6px;">💻 绑定我的电脑为 BYOA 算力节点</h3>
+        <p class="muted" style="font-size:12.5px;margin:0 0 12px;">无需路由器做端口映射！在家里 Mac mini 或办公室 Windows 上运行下面这一句，它会自动通过加密长轮询向工作台报到并拉取任务。</p>
+        <div style="margin-bottom:12px;">
+          <label class="muted" style="font-size:11.5px;">在目标电脑仓库目录下运行：</label>
+          <textarea id="byoaBindCmdBox" class="textarea" rows="3" readonly style="font-family:var(--font-mono);font-size:11.5px;background:var(--bg);">${esc(cmd)}</textarea>
+          <div style="display:flex;justify-content:flex-end;margin-top:6px;">
+            <button type="button" class="btn btn-sm btn-primary" onclick="AOC.copyDeployPrompt('byoaBindCmdBox')">复制启动命令</button>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;">
+          <button type="button" class="btn btn-tonal" onclick="AOC.closeModal()">关闭</button>
+        </div>
+      `);
+    });
+  }
+
+  async function saveByoaStrategy(strategy) {
+    const res = await api('/api/byoa/strategy', { method: 'POST', body: { strategy } });
+    if (res.ok) toast('已更新全工作室算力调度策略');
+  }
+
+  async function decideByoaDispatch(id, approve) {
+    const res = await api(`/api/byoa/dispatches/${encodeURIComponent(id)}/decide`, { method: 'POST', body: { approve } });
+    if (res.ok) {
+      toast(approve ? '已批准放行至电脑执行' : '已拒绝该高危任务');
+      renderByoaHub();
+    }
+  }
+
+  async function deleteByoaDevice(did) {
+    await api(`/api/byoa/devices/${encodeURIComponent(did)}/delete`, { method: 'POST', body: {} });
+    toast('已移除设备节点');
+    renderByoaHub();
+  }
+
+  async function revokeMcpKey(kid) {
+    await api(`/api/mcp/keys/${encodeURIComponent(kid)}/revoke`, { method: 'POST', body: {} });
+    toast('子钥匙已吊销');
+    renderByoaHub();
+  }
+
+  async function uploadSharedInboxFile() {
+    const inp = document.getElementById('inboxFileInp');
+    const f = inp && inp.files && inp.files[0];
+    if (!f) return toast('请先选择一个文件');
+    const ttl = document.getElementById('inboxTtlSel').value || '14';
+    const resp = await fetch(`/api/inbox/upload?filename=${encodeURIComponent(f.name)}&ttl_days=${encodeURIComponent(ttl)}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(f.name) },
+      body: f,
+    });
+    const res = await resp.json();
+    if (res.ok) {
+      toast(`已投递「${f.name}」`);
+      renderByoaHub();
+    } else {
+      toast(res.error || '上传失败');
+    }
+  }
+
+  async function pinInboxItem(id, pinned) {
+    await api(`/api/inbox/items/${encodeURIComponent(id)}/pin`, { method: 'POST', body: { pinned } });
+    renderByoaHub();
+  }
+
+  async function deleteInboxItem(id) {
+    await api(`/api/inbox/items/${encodeURIComponent(id)}/delete`, { method: 'POST', body: {} });
+    toast('已删除投递文件');
+    renderByoaHub();
+  }
+
+  async function renderReviewsHub() {
+    const root = document.getElementById('reviewsHubRoot');
+    if (!root) return;
+    const res = await api('/api/reviews/overview');
+    if (!res.ok) return;
+    const runs = res.runs || [];
+    const items = res.items || [];
+    root.innerHTML = `
+      <div class="bento-card" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:16px;">🌙 24h 事件门控自动复盘（有活才跑，闲时 0 消费）</strong>
+            <div class="muted" style="font-size:12.5px;margin-top:2px;">待复盘作业回执：<strong class="num">${res.pending_receipts || 0}</strong> 条 · 低中风险自动写入经验（可一键撤销），涉及改职责/跳审核/财务密钥自动拦截待批</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label style="font-size:12.5px;"><input type="checkbox" ${res.enabled ? 'checked' : ''} onchange="AOC.toggleAutoReview(this.checked)" /> 每晚 22:30 自动复盘</label>
+            <button type="button" class="btn btn-primary btn-sm" onclick="AOC.runAutoReviewNow()">⚡ 立即复盘一次</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="cards-grid-2">
+        <div class="bento-card">
+          <strong style="font-size:15px;">✨ 复盘提炼成果与风控审计</strong>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+            ${items.length ? items.map((it) => `
+              <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--hairline);background:var(--bg);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <strong>${esc(it.agent_alias)} · ${esc(it.proposed_title)}</strong>
+                  <span class="badge-soft ${it.status === 'auto_approved' ? 'badge-green' : ''}">${esc(it.status)}</span>
+                </div>
+                <div style="font-size:12.5px;margin-top:4px;">${esc(it.proposed_rule)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
+                  <span class="muted" style="font-size:11.5px;">${esc(it.reason)}</span>
+                  ${it.status === 'auto_approved' ? `<button type="button" class="btn btn-sm btn-ghost" onclick="AOC.rollbackReviewItem('${esc(it.id)}')">撤销纠偏</button>` : ''}
+                </div>
+              </div>
+            `).join('') : '<div class="muted" style="font-size:12.5px;">暂无复盘条目，员工通过交接单或本机算力干活后会自动留痕。</div>'}
+          </div>
+        </div>
+
+        <div class="bento-card">
+          <strong style="font-size:15px;">🕒 最近复盘运行流水</strong>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+            ${runs.length ? runs.map((r) => `
+              <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--hairline);font-size:12.5px;">
+                <div style="display:flex;justify-content:space-between;">
+                  <span class="badge-soft">${esc(r.status)}</span>
+                  <span class="muted" style="font-size:11.5px;">${esc(r.created_at)}</span>
+                </div>
+                <div style="margin-top:4px;">${esc(r.summary_text)}</div>
+              </div>
+            `).join('') : '<div class="muted" style="font-size:12.5px;">暂无运行记录。</div>'}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  async function toggleAutoReview(enabled) {
+    await api('/api/reviews/toggle', { method: 'POST', body: { enabled } });
+    toast(enabled ? '已开启夜间 22:30 自动复盘（闲时 0 消费）' : '已暂停夜间自动复盘');
+  }
+
+  async function runAutoReviewNow() {
+    const res = await api('/api/reviews/run', { method: 'POST', body: {} });
+    toast(res.summary_text || res.message || '复盘完成');
+    renderReviewsHub();
+  }
+
+  async function rollbackReviewItem(id) {
+    const res = await api(`/api/reviews/items/${encodeURIComponent(id)}/rollback`, { method: 'POST', body: {} });
+    if (res.ok) {
+      toast('已撤销纠偏并停用该条经验');
+      renderReviewsHub();
+    }
+  }
+
+  async function openMorningBriefingModal() {
+    openModal('<div class="muted" style="padding:20px;text-align:center;">☀️ 正在汇总今日早安简报...</div>');
+    const b = await api('/api/briefing/morning');
+    if (!b.ok) return toast('加载简报失败');
+    state.lastBriefSpeakText = b.speak_text || '';
+    openModal(`
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <h3 style="margin:0;">☀️ 今日早安语音简报（${esc(b.date)}）</h3>
+        <button type="button" class="btn btn-sm btn-primary" onclick="AOC.speakMorningBriefing()">🔊 语音朗读</button>
+      </div>
+      <div style="padding:12px 14px;border-radius:12px;background:var(--bg);border:1px solid var(--hairline);font-size:13.5px;line-height:1.65;margin-bottom:12px;">
+        ${esc(b.speak_text)}
+      </div>
+      <div class="cards-grid-3" style="margin-bottom:12px;">
+        <div class="bento-card" style="padding:10px;">
+          <div class="muted" style="font-size:11.5px;">待办日程</div>
+          <div class="kpi-val num" style="font-size:22px;">${(b.today_schedules || []).length}</div>
+        </div>
+        <div class="bento-card" style="padding:10px;">
+          <div class="muted" style="font-size:11.5px;">在线电脑节点</div>
+          <div class="kpi-val num" style="font-size:22px;">${(b.online_devices || []).length}</div>
+        </div>
+        <div class="bento-card" style="padding:10px;">
+          <div class="muted" style="font-size:11.5px;">投递箱文件</div>
+          <div class="kpi-val num" style="font-size:22px;">${b.inbox_count || 0}</div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;">
+        <button type="button" class="btn btn-tonal" onclick="window.speechSynthesis && window.speechSynthesis.cancel();AOC.closeModal()">关闭</button>
+      </div>
+    `);
+  }
+
+  function speakMorningBriefing() {
+    if (!window.speechSynthesis || !state.lastBriefSpeakText) {
+      return toast('当前浏览器不支持内置语音朗读');
+    }
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(state.lastBriefSpeakText);
+    u.lang = 'zh-CN';
+    u.rate = 1.05;
+    window.speechSynthesis.speak(u);
+    toast('开始播报今日早安简报');
+  }
+
+  async function loadUsersCollabCard() {
+    const mount = document.getElementById('usersCollabMount');
+    if (!mount) return;
+    const res = await api('/api/users');
+    if (!res.ok) return;
+    const users = res.users || [];
+    const isAdmin = state.user && state.user.role === 'super_admin';
+    mount.innerHTML = `
+      ${isAdmin ? `
+        <form id="addCollabForm" style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+          <input id="colUserInp" class="inp" style="width:130px;" placeholder="英文账号" required />
+          <input id="colNameInp" class="inp" style="width:130px;" placeholder="显示昵称" required />
+          <input id="colPwdInp" type="password" class="inp" style="width:130px;" placeholder="初始密码(>=6位)" required />
+          <select id="colRoleSel" class="inp" style="width:auto;">
+            <option value="member">协作成员（可读写与配电脑）</option>
+            <option value="viewer">访客观察者（只读）</option>
+          </select>
+          <button type="submit" class="btn btn-primary btn-sm">+ 新增协作者</button>
+        </form>
+      ` : '<div class="muted" style="margin-bottom:8px;">仅工作室主理人可添加协作者账号。</div>'}
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        ${users.map((u) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--hairline);background:var(--bg);">
+            <div>
+              <strong>${esc(u.display_name)}</strong> <span class="muted">(${esc(u.username)})</span>
+              <span class="badge-soft" style="margin-left:6px;">${u.role === 'super_admin' ? '主理人' : (u.role === 'viewer' ? '只读观察者' : '协作成员')}</span>
+            </div>
+            ${(isAdmin && u.username !== 'admin') ? `
+              <button type="button" class="btn btn-sm btn-ghost" onclick="AOC.toggleCollabActive('${esc(u.id)}', ${!u.active})">${u.active ? '停用' : '启用'}</button>
+            ` : `<span class="badge-soft badge-green">${u.active ? '正常' : '已停用'}</span>`}
+          </div>
+        `).join('')}
+      </div>
+    `;
+    document.getElementById('addCollabForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const r = await api('/api/users', {
+        method: 'POST',
+        body: {
+          username: document.getElementById('colUserInp').value.trim(),
+          display_name: document.getElementById('colNameInp').value.trim(),
+          password: document.getElementById('colPwdInp').value,
+          role: document.getElementById('colRoleSel').value,
+        },
+      });
+      if (r.ok) {
+        toast('已新增协作者账号');
+        loadUsersCollabCard();
+      } else {
+        toast(r.error || '创建失败');
+      }
+    });
+  }
+
+  async function toggleCollabActive(uid, active) {
+    await api(`/api/users/${encodeURIComponent(uid)}/toggle`, { method: 'POST', body: { active } });
+    loadUsersCollabCard();
+  }
+
   async function openUpgradeCenterModal() {
     openModal('<div class="muted" style="padding:20px;text-align:center;">正在扫描代码仓状态与自定义插件分层...</div>');
     const st = await api('/api/upgrade/status');
@@ -3541,6 +4084,23 @@
     submitImportBackup,
     openUpgradeCenterModal,
     forkOfficialPlugin,
+    setByoaSub,
+    renderByoaHub,
+    openBindByoaModal,
+    saveByoaStrategy,
+    decideByoaDispatch,
+    deleteByoaDevice,
+    revokeMcpKey,
+    uploadSharedInboxFile,
+    pinInboxItem,
+    deleteInboxItem,
+    renderReviewsHub,
+    toggleAutoReview,
+    runAutoReviewNow,
+    rollbackReviewItem,
+    openMorningBriefingModal,
+    speakMorningBriefing,
+    toggleCollabActive,
     setMarketCat,
     onboardMarket,
     onboardMarketByAlias,
